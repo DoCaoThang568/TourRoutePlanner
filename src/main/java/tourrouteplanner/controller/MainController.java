@@ -1,41 +1,58 @@
 package tourrouteplanner.controller;
 
-import com.teamdev.jxbrowser.js.JsAccessible;
-
 import javafx.application.Platform;
+import javafx.collections.ListChangeListener;
 import javafx.fxml.FXML;
-import javafx.scene.control.*;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.ProgressIndicator;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.TextInputControl;
+import javafx.scene.control.TitledPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
-import javafx.scene.layout.StackPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.StackPane;
+import javafx.stage.FileChooser;
+import javafx.stage.Window;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tourrouteplanner.model.Place;
 import tourrouteplanner.model.Route;
-import tourrouteplanner.service.RoutingService;
 import tourrouteplanner.service.GeocodingService;
-import tourrouteplanner.service.IRoutingService;
 import tourrouteplanner.service.IGeocodingService;
+import tourrouteplanner.service.IRoutingService;
 import tourrouteplanner.service.IStorageService;
+import tourrouteplanner.service.RoutingService;
 import tourrouteplanner.service.StorageService;
-import tourrouteplanner.util.Utils;
 import tourrouteplanner.util.Constants;
+import tourrouteplanner.util.Messages;
+import tourrouteplanner.util.Utils;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Optional;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 /**
  * Main controller for the Tour Route Planner application.
- * Acts as coordinator delegating to helper classes for specific functionality:
- * - MapHelper: Map display and interactions
- * - SearchHelper: Place search and suggestions
- * - RouteHelper: Route table management
+ * Acts as coordinator delegating to helper classes:
+ * - MapHelper: Embedded JavaFX WebView map (Leaflet)
+ * - SearchHelper: Place search and debounced suggestions
+ * - RouteHelper: Route table management and OSRM routing/optimization
  */
 public class MainController {
 
@@ -62,10 +79,6 @@ public class MainController {
     @FXML
     private Button findRouteButton;
     @FXML
-    private Button saveRouteButton;
-    @FXML
-    private Button loadRouteButton;
-    @FXML
     private Button moveUpButton;
     @FXML
     private Button moveDownButton;
@@ -76,9 +89,9 @@ public class MainController {
     @FXML
     private Label searchPlaceholder;
     @FXML
-    private Label routePlaceholder;
-    @FXML
     private ProgressIndicator loadingSpinner;
+    @FXML
+    private Label loadingLabel;
     @FXML
     private HBox loadingContainer;
     @FXML
@@ -114,37 +127,28 @@ public class MainController {
 
     @FXML
     public void initialize() {
-        // Initialize services
         routingService = new RoutingService();
         geocodingService = new GeocodingService();
         storageService = new StorageService();
 
-        // Initialize helpers (order matters: routeHelper first for searchHelper
-        // callback)
+        // RouteHelper must be initialized first for SearchHelper callbacks
         initializeRouteHelper();
         initializeMapHelper();
         initializeSearchHelper();
 
-        // Setup dark mode button
         setDarkModeButtonIcon(false);
-        Tooltip.install(darkModeToggle, new Tooltip("Switch to dark mode"));
+        darkModeToggle.setTooltip(new Tooltip(Messages.TOOLTIP_DARK_MODE));
 
-        // Setup route info area
         setupRouteInfoArea();
-
-        // Setup placeholder listeners
         setupPlaceholderListeners();
-
-        // Setup keyboard shortcuts
         setupKeyboardShortcuts();
 
-        // Initial placeholder state
-        updateRoutePlaceholderVisibility();
         updateSearchPlaceholderVisibility();
+        updateButtonStates();
     }
 
     private void initializeMapHelper() {
-        mapHelper = new MapHelper(mapPane, this);
+        mapHelper = new MapHelper(mapPane, this::handleMapClick, this::logFromJs);
         mapHelper.initialize();
     }
 
@@ -152,12 +156,13 @@ public class MainController {
         searchHelper = new SearchHelper(geocodingService, searchBox, placeListView,
                 suggestionsListView, statusLabel, this::setLoading);
 
-        // Setup callbacks
         searchHelper.setOnPlaceAdd(place -> {
             if (routeHelper.addPlace(place)) {
-                // Refresh all markers with updated indices
                 mapHelper.refreshMarkers(routeHelper.getCurrentRoutePlaces());
                 placeListView.refresh();
+                if (routeHelper.isRouteCalculated() && routeHelper.getCurrentRoutePlaces().size() >= Constants.MIN_ROUTE_PLACES) {
+                    routeHelper.findRoute();
+                }
             }
         });
 
@@ -166,45 +171,54 @@ public class MainController {
             statusLabel.setText("Selected: " + place.getName());
         });
 
-        // Setup UI components
         searchHelper.setupPlaceListView(routeHelper.getCurrentRoutePlaces());
         searchHelper.setupSuggestionsListView();
         searchHelper.setupSearchBoxListener();
     }
 
-    private void setLoading(boolean loading) {
+    private void setLoading(boolean loading, String message) {
         Platform.runLater(() -> {
-            loadingContainer.setVisible(loading);
-            loadingContainer.setManaged(loading);
+            if (loadingLabel != null && message != null) {
+                loadingLabel.setText(message);
+            }
+            if (loadingContainer != null) {
+                loadingContainer.setVisible(loading);
+                loadingContainer.setManaged(loading);
+            }
         });
     }
 
     private void initializeRouteHelper() {
         routeHelper = new RouteHelper(routingService, routeTableView,
-                routeIndexColumn, routePlaceNameColumn, routePlaceAddressColumn, statusLabel, this::setLoading);
+                routeIndexColumn, routePlaceNameColumn, routePlaceAddressColumn,
+                statusLabel, this::setLoading);
 
-        // Setup callbacks
         routeHelper.setOnRouteUpdate(route -> {
-            if (route != null) {
-                mapHelper.drawRoute(route.getCoordinates());
+            if (route != null && route.getCoordinates() != null && !route.getCoordinates().isEmpty()) {
+                mapHelper.drawRoute(route.getCoordinates(), route.getWaypoints());
                 mapHelper.fitToRoute();
-                updateDynamicRouteInfo(
-                        String.format(Locale.US, "Total distance: %.2f km", route.getTotalDistanceKm()),
-                        route.getTurnByTurnInstructions());
+                String summary = formatRouteSummary(route);
+                updateDynamicRouteInfo(summary, route.getTurnByTurnInstructions(), true);
             } else {
                 mapHelper.clearRoute();
-                updateDynamicRouteInfo(String.format(Locale.US, "Total distance: %.2f km", 0.0), "");
+                updateDynamicRouteInfo(null, null, false);
             }
         });
 
         routeHelper.setOnMapRefresh(places -> mapHelper.refreshMarkers(places));
+
+        routeHelper.setOnClearConfirmed(() -> {
+            mapHelper.clearAllMarkers();
+            mapHelper.clearRoute();
+            mapHelper.clearHighlight();
+            updateDynamicRouteInfo(null, null, false);
+        });
 
         routeHelper.setOnPlaceSelect(place -> {
             mapHelper.showPlace(place);
             statusLabel.setText("Moved to: " + place.getName());
         });
 
-        // Add selection listener for button states
         routeTableView.getSelectionModel().selectedItemProperty().addListener(
                 (obs, oldSelection, newSelection) -> updateButtonStates());
 
@@ -212,21 +226,27 @@ public class MainController {
     }
 
     private void setupRouteInfoArea() {
-        if (dynamicRouteInfoScrollPane != null) {
-            dynamicRouteInfoScrollPane.setVisible(false);
-            dynamicRouteInfoScrollPane.setManaged(false);
-            dynamicRouteInfoScrollPane.setPrefHeight(150);
-            dynamicRouteInfoScrollPane.setMinHeight(100);
-        }
         if (dynamicRouteInfoTextArea != null) {
             dynamicRouteInfoTextArea.setEditable(false);
             dynamicRouteInfoTextArea.setWrapText(true);
+        }
+        if (dynamicRouteInfoScrollPane != null) {
+            // Keep scroll pane visible inside directionsPane; visibility is controlled on directionsPane itself
+            dynamicRouteInfoScrollPane.setVisible(true);
+            dynamicRouteInfoScrollPane.setManaged(true);
+            dynamicRouteInfoScrollPane.setPrefHeight(160);
+            dynamicRouteInfoScrollPane.setMinHeight(100);
+        }
+        if (directionsPane != null) {
+            directionsPane.setExpanded(false);
+            directionsPane.setVisible(false);
+            directionsPane.setManaged(false);
         }
     }
 
     private void setupPlaceholderListeners() {
         searchHelper.getSearchResults().addListener(
-                (javafx.collections.ListChangeListener.Change<? extends Place> c) -> {
+                (ListChangeListener.Change<? extends Place> c) -> {
                     updateSearchPlaceholderVisibility();
                     if (searchHelper.getSearchResults().isEmpty()) {
                         placeListView.getSelectionModel().clearSelection();
@@ -234,31 +254,38 @@ public class MainController {
                 });
 
         routeHelper.getCurrentRoutePlaces().addListener(
-                (javafx.collections.ListChangeListener.Change<? extends Place> c) -> {
-                    updateRoutePlaceholderVisibility();
+                (ListChangeListener.Change<? extends Place> c) -> {
                     updateButtonStates();
+                    placeListView.refresh();
                 });
     }
 
     private void setupKeyboardShortcuts() {
-        // Keyboard shortcuts require scene to be initialized
         Platform.runLater(() -> {
             if (mapPane.getScene() != null) {
                 mapPane.getScene().setOnKeyPressed(event -> {
                     if (event.isControlDown()) {
                         switch (event.getCode()) {
-                            case S -> handleSaveRoute(); // Ctrl+S: Save
-                            case O -> handleLoadRoute(); // Ctrl+O: Open/Load
-                            case F -> searchBox.requestFocus(); // Ctrl+F: Focus search
+                            case S -> handleSaveRoute();
+                            case O -> handleLoadRoute();
+                            case F -> searchBox.requestFocus();
                             default -> {
                             }
                         }
                     } else {
+                        boolean editingText = mapPane.getScene().getFocusOwner() instanceof TextInputControl;
                         switch (event.getCode()) {
-                            case DELETE -> handleRemoveSelected(); // Delete key
+                            case DELETE -> {
+                                // Do not remove a route place while user is editing text in searchBox
+                                if (!editingText && routeTableView.getSelectionModel().getSelectedItem() != null) {
+                                    handleRemoveSelected();
+                                }
+                            }
                             case ESCAPE -> {
                                 mapHelper.clearHighlight();
-                                searchBox.clear();
+                                if (searchBox.isFocused()) {
+                                    searchBox.clear();
+                                }
                             }
                             default -> {
                             }
@@ -279,22 +306,17 @@ public class MainController {
 
     @FXML
     private void handleFindRoute() {
-        routeHelper.findRoute();
+        routeHelper.findOptimalRoute();
     }
 
     @FXML
     private void handleRemoveSelected() {
         routeHelper.removeSelected();
-        updateRoutePlaceholderVisibility();
     }
 
     @FXML
     private void handleClearAllPlaces() {
         routeHelper.clearAll();
-        mapHelper.clearAllMarkers();
-        mapHelper.clearRoute();
-        mapHelper.clearHighlight();
-        updateRoutePlaceholderVisibility();
     }
 
     @FXML
@@ -310,64 +332,75 @@ public class MainController {
     @FXML
     private void handleSaveRoute() {
         if (routeHelper.getCurrentRoutePlaces().isEmpty()) {
-            Utils.showAlert(Alert.AlertType.INFORMATION, "Notice", "No route to save.");
+            Utils.showAlert(Alert.AlertType.INFORMATION, Messages.ALERT_INFO_TITLE, Messages.ERROR_NO_ROUTE_TO_SAVE);
             return;
         }
-        File file = storageService.showSaveFileDialog(mapPane.getScene().getWindow());
+        File file = showFileDialog(true);
         if (file != null) {
-            storageService.saveRoute(file, new ArrayList<>(routeHelper.getCurrentRoutePlaces()),
+            boolean saved = storageService.saveRoute(
+                    file,
+                    new ArrayList<>(routeHelper.getCurrentRoutePlaces()),
                     routeHelper.getLastRoute());
-            statusLabel.setText("Route saved successfully.");
-        }
-    }
-
-    @FXML
-    private void handleLoadRoute() {
-        File file = storageService.showOpenFileDialog(mapPane.getScene().getWindow());
-        if (file != null) {
-            mapHelper.clearHighlight();
-            StorageService.LoadedRouteData loadedData = storageService.loadRoute(file);
-
-            if (loadedData != null && loadedData.getPlaces() != null) {
-                routeHelper.setPlaces(loadedData.getPlaces());
-                mapHelper.refreshMarkers(loadedData.getPlaces());
-
-                Route loadedRoute = loadedData.getRoute();
-                if (loadedRoute != null && loadedRoute.getCoordinates() != null
-                        && !loadedRoute.getCoordinates().isEmpty()) {
-                    mapHelper.drawRoute(loadedRoute.getCoordinates());
-                    updateDynamicRouteInfo(
-                            String.format(Locale.US, "Total distance: %.2f km", loadedRoute.getTotalDistanceKm()),
-                            loadedRoute.getTurnByTurnInstructions());
-                    routeHelper.setRouteCalculated(true);
-                } else if (routeHelper.getCurrentRoutePlaces().size() >= 2) {
-                    routeHelper.findRoute();
-                } else {
-                    mapHelper.clearRoute();
-                    updateDynamicRouteInfo(String.format(Locale.US, "Total distance: %.2f km", 0.0), null);
-                }
-                statusLabel.setText("Route loaded successfully.");
+            if (saved) {
+                statusLabel.setText(Messages.SUCCESS_ROUTE_SAVED);
             } else {
-                Utils.showAlert(Alert.AlertType.ERROR, "Route Loading Error",
-                        "Could not load route data from selected file.");
+                Utils.showAlert(Alert.AlertType.ERROR, Messages.ALERT_ERROR_TITLE, Messages.ERROR_SAVE_FAILED);
             }
         }
     }
 
     @FXML
+    private void handleLoadRoute() {
+        File file = showFileDialog(false);
+        if (file == null) {
+            return;
+        }
+
+        mapHelper.clearHighlight();
+        StorageService.LoadedRouteData loadedData = storageService.loadRoute(file);
+
+        if (loadedData != null && loadedData.getPlaces() != null) {
+            routeHelper.setPlaces(loadedData.getPlaces());
+            mapHelper.refreshMarkers(loadedData.getPlaces());
+
+            Route loadedRoute = loadedData.getRoute();
+            if (loadedRoute != null && loadedRoute.getCoordinates() != null
+                    && !loadedRoute.getCoordinates().isEmpty()) {
+                routeHelper.setLastRoute(loadedRoute);
+                routeHelper.setRouteCalculated(true);
+                mapHelper.drawRoute(loadedRoute.getCoordinates(), loadedData.getPlaces());
+                mapHelper.fitToRoute();
+                updateDynamicRouteInfo(
+                        formatRouteSummary(loadedRoute),
+                        loadedRoute.getTurnByTurnInstructions(),
+                        true);
+            } else if (routeHelper.getCurrentRoutePlaces().size() >= Constants.MIN_ROUTE_PLACES) {
+                routeHelper.setLastRoute(null);
+                routeHelper.findRoute();
+            } else {
+                routeHelper.setLastRoute(null);
+                routeHelper.setRouteCalculated(false);
+                mapHelper.clearRoute();
+                updateDynamicRouteInfo(null, null, false);
+            }
+            statusLabel.setText(Messages.SUCCESS_ROUTE_LOADED);
+        } else {
+            Utils.showAlert(Alert.AlertType.ERROR, Messages.ALERT_ERROR_TITLE, Messages.ERROR_LOAD_FAILED);
+        }
+    }
+
+    @FXML
     private void onExit() {
-        shutdownJxBrowser();
+        shutdown();
         Platform.exit();
     }
 
     @FXML
     private void handleAbout() {
         Alert about = new Alert(Alert.AlertType.INFORMATION);
-        about.setTitle("About " + Constants.APP_NAME);
+        about.setTitle(Messages.ALERT_ABOUT_TITLE);
         about.setHeaderText(Constants.APP_NAME + " v" + Constants.APP_VERSION);
-        about.setContentText("A tour route planning application with interactive maps.\n\n" +
-                "Technologies: JavaFX, JxBrowser, OpenLayers, OSRM, Nominatim\n\n" +
-                "GitHub: " + Constants.GITHUB_URL);
+        about.setContentText(Messages.ABOUT_CONTENT);
         about.showAndWait();
     }
 
@@ -376,96 +409,151 @@ public class MainController {
         isDarkMode = !isDarkMode;
 
         if (placeListView.getScene() != null && placeListView.getScene().getRoot() != null) {
+            var rootClasses = placeListView.getScene().getRoot().getStyleClass();
             if (isDarkMode) {
-                placeListView.getScene().getRoot().getStyleClass().add("dark-mode");
-                statusLabel.setText("Switched to dark mode");
+                if (!rootClasses.contains(Constants.DARK_MODE_CLASS)) {
+                    rootClasses.add(Constants.DARK_MODE_CLASS);
+                }
+                statusLabel.setText(Messages.STATUS_DARK_MODE);
                 setDarkModeButtonIcon(true);
-                Tooltip.install(darkModeToggle, new Tooltip("Switch to light mode"));
+                darkModeToggle.setTooltip(new Tooltip(Messages.TOOLTIP_LIGHT_MODE));
             } else {
-                placeListView.getScene().getRoot().getStyleClass().remove("dark-mode");
-                statusLabel.setText("Switched to light mode");
+                rootClasses.remove(Constants.DARK_MODE_CLASS);
+                statusLabel.setText(Messages.STATUS_LIGHT_MODE);
                 setDarkModeButtonIcon(false);
-                Tooltip.install(darkModeToggle, new Tooltip("Switch to dark mode"));
+                darkModeToggle.setTooltip(new Tooltip(Messages.TOOLTIP_DARK_MODE));
             }
         }
     }
 
-    // ==================== JavaScript Callbacks (from map.html)
-    // ====================
+    // ==================== JavaScript Callbacks (from map.html) ====================
 
-    @JsAccessible
     public void handleMapClick(double lat, double lng) {
-        Platform.runLater(() -> {
-            try {
-                Place clickedPlace = geocodingService.reverseGeocode(lat, lng);
-                if (clickedPlace != null) {
-                    Alert confirmDialog = new Alert(Alert.AlertType.CONFIRMATION);
-                    confirmDialog.setTitle("Add Place");
-                    confirmDialog.setHeaderText("Add place from map?");
-                    confirmDialog.setContentText("Do you want to add \"" + clickedPlace.getName() + "\" to the route?");
+        setLoading(true, Messages.STATUS_REVERSE_GEOCODING);
+        Platform.runLater(() -> statusLabel.setText(Messages.STATUS_REVERSE_GEOCODING));
 
-                    Optional<ButtonType> result = confirmDialog.showAndWait();
-                    if (result.isPresent() && result.get() == ButtonType.OK) {
-                        if (routeHelper.addPlace(clickedPlace)) {
-                            mapHelper.refreshMarkers(routeHelper.getCurrentRoutePlaces());
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return geocodingService.reverseGeocode(lat, lng);
+            } catch (IOException e) {
+                throw new CompletionException(e);
+            }
+        }).thenAcceptAsync(clickedPlace -> {
+            setLoading(false, Messages.STATUS_READY);
+            if (clickedPlace != null) {
+                Alert confirmDialog = new Alert(Alert.AlertType.CONFIRMATION);
+                confirmDialog.setTitle("Add Place");
+                confirmDialog.setHeaderText("Add place from map?");
+                confirmDialog.setContentText("Do you want to add \"" + clickedPlace.getName() + "\" to the route?");
+
+                Optional<ButtonType> result = confirmDialog.showAndWait();
+                if (result.isPresent() && result.get() == ButtonType.OK) {
+                    if (routeHelper.addPlace(clickedPlace)) {
+                        mapHelper.refreshMarkers(routeHelper.getCurrentRoutePlaces());
+                        if (routeHelper.isRouteCalculated()
+                                && routeHelper.getCurrentRoutePlaces().size() >= Constants.MIN_ROUTE_PLACES) {
+                            routeHelper.findRoute();
                         }
                     }
                 } else {
-                    Utils.showAlert(Alert.AlertType.INFORMATION, "Notice",
-                            "Could not find information for clicked location.");
+                    statusLabel.setText(Messages.STATUS_READY);
                 }
-            } catch (IOException e) {
-                log.error("Error in reverse geocoding: {}", e.getMessage(), e);
-                Utils.showAlert(Alert.AlertType.ERROR, "Geocoding Error",
-                        "Error getting address: " + e.getMessage());
+            } else {
+                statusLabel.setText(Messages.STATUS_READY);
+                Utils.showAlert(Alert.AlertType.INFORMATION, Messages.ALERT_INFO_TITLE,
+                        Messages.ERROR_REVERSE_GEOCODE_FAILED);
             }
+        }, Platform::runLater).exceptionally(ex -> {
+            Platform.runLater(() -> {
+                setLoading(false, Messages.STATUS_READY);
+                statusLabel.setText(Messages.STATUS_READY);
+                String errMsg = Utils.extractErrorMessage(ex);
+                log.error("Error in reverse geocoding: {}", errMsg, ex);
+                Utils.showAlert(Alert.AlertType.ERROR, Messages.ALERT_ERROR_TITLE,
+                        Messages.ERROR_REVERSE_GEOCODE_ERROR + errMsg);
+            });
+            return null;
         });
     }
 
-    @JsAccessible
     public void logFromJs(String message) {
         log.debug("[JS] {}", message);
     }
 
     // ==================== UI Helper Methods ====================
 
-    private void updateDynamicRouteInfo(String totalDistanceText, String turnByTurnInstructions) {
-        if (dynamicRouteInfoTextArea != null && directionsPane != null) {
-            StringBuilder infoBuilder = new StringBuilder();
-            infoBuilder.append(totalDistanceText);
+    private File showFileDialog(boolean saveDialog) {
+        Window ownerWindow = mapPane.getScene().getWindow();
+        FileChooser fileChooser = new FileChooser();
+        fileChooser.setTitle(saveDialog ? Messages.DIALOG_SAVE_TITLE : Messages.DIALOG_LOAD_TITLE);
+        fileChooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter(Messages.DIALOG_FILTER_JSON, Constants.JSON_EXTENSION),
+                new FileChooser.ExtensionFilter(Messages.DIALOG_FILTER_ALL, "*.*"));
 
-            if (turnByTurnInstructions != null && !turnByTurnInstructions.trim().isEmpty()) {
-                infoBuilder.append("\n\nDetailed directions:\n");
-                infoBuilder.append(turnByTurnInstructions);
+        File initialDirectory = new File(Constants.DATA_PATH);
+        if (initialDirectory.exists() && initialDirectory.isDirectory()) {
+            fileChooser.setInitialDirectory(initialDirectory);
+        }
+
+        return saveDialog
+                ? fileChooser.showSaveDialog(ownerWindow)
+                : fileChooser.showOpenDialog(ownerWindow);
+    }
+
+    private String formatRouteSummary(Route route) {
+        return String.format(Locale.US, Messages.ROUTE_INFO_SUMMARY,
+                route.getTotalDistanceKm(),
+                Utils.formatDuration(route.getTotalDurationMinutes()));
+    }
+
+    private void updateDynamicRouteInfo(String summaryText, String turnByTurnInstructions, boolean expand) {
+        if (dynamicRouteInfoTextArea == null || directionsPane == null) {
+            return;
+        }
+
+        boolean hasContent = summaryText != null && !summaryText.isBlank();
+        if (!hasContent) {
+            dynamicRouteInfoTextArea.clear();
+            directionsPane.setExpanded(false);
+            directionsPane.setVisible(false);
+            directionsPane.setManaged(false);
+            return;
+        }
+
+        StringBuilder infoBuilder = new StringBuilder(summaryText);
+        if (turnByTurnInstructions != null && !turnByTurnInstructions.isBlank()) {
+            infoBuilder.append(Messages.ROUTE_INFO_DIRECTIONS_HEADER);
+            infoBuilder.append(turnByTurnInstructions);
+        }
+
+        dynamicRouteInfoTextArea.setText(infoBuilder.toString());
+        if (dynamicRouteInfoScrollPane != null) {
+            dynamicRouteInfoScrollPane.setVisible(true);
+            dynamicRouteInfoScrollPane.setManaged(true);
+        }
+        directionsPane.setVisible(true);
+        directionsPane.setManaged(true);
+        if (expand) {
+            directionsPane.setExpanded(true);
+        }
+    }
+
+    private void setDarkModeButtonIcon(boolean darkMode) {
+        String iconName = darkMode ? "sun.png" : "moon.png";
+        try (InputStream iconStream = getClass().getResourceAsStream("/tourrouteplanner/icons/" + iconName)) {
+            if (iconStream != null) {
+                ImageView imageView = new ImageView(new Image(iconStream));
+                imageView.setFitHeight(20);
+                imageView.setFitWidth(20);
+                darkModeToggle.setGraphic(imageView);
+                darkModeToggle.setText("");
+                return;
             }
-
-            dynamicRouteInfoTextArea.setText(infoBuilder.toString());
-
-            boolean hasContent = totalDistanceText != null && !totalDistanceText.trim().isEmpty();
-            directionsPane.setVisible(hasContent);
-            directionsPane.setManaged(hasContent);
-        }
-    }
-
-    private void setDarkModeButtonIcon(boolean isDarkMode) {
-        try {
-            String iconName = isDarkMode ? "sun.png" : "moon.png";
-            Image image = new Image(getClass().getResourceAsStream("/tourrouteplanner/icons/" + iconName));
-            ImageView imageView = new ImageView(image);
-            imageView.setFitHeight(20);
-            imageView.setFitWidth(20);
-            darkModeToggle.setGraphic(imageView);
-            darkModeToggle.setText("");
         } catch (Exception e) {
-            darkModeToggle.setText(isDarkMode ? "☀️" : "🌙");
+            log.debug("Could not load icon {}: {}", iconName, e.getMessage());
         }
-    }
-
-    private void updateRoutePlaceholderVisibility() {
-        if (routePlaceholder != null) {
-            boolean empty = routeHelper.getCurrentRoutePlaces().isEmpty();
-            routePlaceholder.setVisible(empty);
-        }
+        darkModeToggle.setGraphic(null);
+        darkModeToggle.setText(darkMode ? Constants.LIGHT_MODE_EMOJI : Constants.DARK_MODE_EMOJI);
     }
 
     private void updateSearchPlaceholderVisibility() {
@@ -476,16 +564,11 @@ public class MainController {
         }
     }
 
-    /**
-     * Updates the enabled/disabled state of buttons based on route places count and
-     * selection.
-     */
     private void updateButtonStates() {
         int placeCount = routeHelper.getCurrentRoutePlaces().size();
         boolean hasPlaces = placeCount > 0;
-        boolean canFindRoute = placeCount >= 2;
+        boolean canFindRoute = placeCount >= Constants.MIN_ROUTE_PLACES;
 
-        // Enable/disable buttons based on places count
         if (findRouteButton != null) {
             findRouteButton.setDisable(!canFindRoute);
         }
@@ -493,14 +576,12 @@ public class MainController {
             clearAllButton.setDisable(!hasPlaces);
         }
 
-        // Selection-dependent buttons
-        boolean hasSelection = routeTableView != null &&
-                routeTableView.getSelectionModel().getSelectedItem() != null;
+        boolean hasSelection = routeTableView != null
+                && routeTableView.getSelectionModel().getSelectedItem() != null;
         if (removeSelectedButton != null) {
             removeSelectedButton.setDisable(!hasSelection);
         }
 
-        // Move buttons depend on selection and position
         if (moveUpButton != null && moveDownButton != null) {
             int selectedIndex = routeTableView != null ? routeTableView.getSelectionModel().getSelectedIndex() : -1;
             moveUpButton.setDisable(selectedIndex <= 0);
@@ -510,7 +591,7 @@ public class MainController {
 
     // ==================== Lifecycle ====================
 
-    public void shutdownJxBrowser() {
+    public void shutdown() {
         if (searchHelper != null) {
             searchHelper.shutdown();
         }

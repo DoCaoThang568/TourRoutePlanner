@@ -17,8 +17,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Main application class for TourRoutePlanner.
  * Initializes the JavaFX user interface, loads the FXML file,
- * and manages the application lifecycle, including JxBrowser initialization and
- * shutdown.
+ * and manages the application lifecycle, including embedded WebView map shutdown.
  */
 public class Main extends Application {
 
@@ -78,16 +77,16 @@ public class Main extends Application {
 
     /**
      * This method is called when the JavaFX application terminates.
-     * It ensures that resources, especially JxBrowser, are properly released.
+     * It ensures that resources (map WebView and background schedulers) are properly released.
      *
      * @throws Exception if an error occurs during the stop process.
      */
     @Override
     public void stop() throws Exception {
         if (mainController != null) {
-            mainController.shutdownJxBrowser(); // Call JxBrowser shutdown method from controller
+            mainController.shutdown();
         }
-        super.stop(); // Call parent class stop method
+        super.stop();
     }
 
     /**

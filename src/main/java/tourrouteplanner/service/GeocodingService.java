@@ -3,62 +3,52 @@ package tourrouteplanner.service;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tourrouteplanner.model.Place;
+import tourrouteplanner.util.Constants;
+import tourrouteplanner.util.Utils;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Properties;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * Service for geocoding operations using Nominatim API.
- * Handles place search (forward geocoding) and address lookup (reverse
- * geocoding).
+ * Service for geocoding operations using the Nominatim API.
+ * Handles forward geocoding (place search) and reverse geocoding (address lookup).
  */
 public class GeocodingService implements IGeocodingService {
 
     private static final Logger log = LoggerFactory.getLogger(GeocodingService.class);
-    private static final String DEFAULT_NOMINATIM_URL = "https://nominatim.openstreetmap.org";
-    private static final String USER_AGENT = "TourRoutePlanner/1.0 (https://github.com/DoCaoThang568/TourRoutePlanner)";
 
-    private String nominatimServerUrl;
-    private String lastNormalizedQuery = "";
+    private final HttpClient httpClient;
+    private final String nominatimServerUrl;
+    private volatile String lastNormalizedQuery = "";
 
     /**
-     * Creates a GeocodingService and loads configuration.
+     * Creates a GeocodingService configured from config.properties (or public Nominatim default).
      */
     public GeocodingService() {
-        loadConfig();
+        this(Utils.loadConfigProperty(Constants.CONFIG_NOMINATIM_URL, Constants.DEFAULT_NOMINATIM_URL));
     }
 
     /**
-     * Loads server URL configuration from config.properties.
+     * Creates a GeocodingService pointing at the specified base URL.
      */
-    private void loadConfig() {
-        Properties prop = new Properties();
-        try (InputStream input = getClass().getClassLoader().getResourceAsStream("config.properties")) {
-            if (input == null) {
-                log.warn("config.properties not found, using default Nominatim URL: {}", DEFAULT_NOMINATIM_URL);
-                nominatimServerUrl = DEFAULT_NOMINATIM_URL;
-                return;
-            }
-            prop.load(input);
-            nominatimServerUrl = prop.getProperty("nominatim.server.url", DEFAULT_NOMINATIM_URL);
-        } catch (IOException ex) {
-            log.error("Error reading config.properties, using default Nominatim URL", ex);
-            nominatimServerUrl = DEFAULT_NOMINATIM_URL;
-        }
+    public GeocodingService(String nominatimServerUrl) {
+        this.nominatimServerUrl = Utils.stripTrailingSlashes(nominatimServerUrl);
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(Constants.HTTP_TIMEOUT_MS))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
     }
 
     @Override
@@ -66,70 +56,42 @@ public class GeocodingService implements IGeocodingService {
         if (query == null || query.trim().isEmpty()) {
             throw new IllegalArgumentException("Query string must not be empty.");
         }
-        if (nominatimServerUrl == null || nominatimServerUrl.trim().isEmpty()) {
+        if (nominatimServerUrl.isEmpty()) {
             log.warn("Nominatim server URL is not configured. Returning empty list.");
             return new ArrayList<>();
         }
 
-        String encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8.toString());
+        String encodedQuery = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8);
         String apiUrl = String.format(
-                "%s/search?q=%s&format=json&addressdetails=1&limit=20&polygon_geojson=1&countrycodes=vn&accept-language=vi",
-                nominatimServerUrl, encodedQuery);
+                "%s/search?q=%s&format=json&addressdetails=1&limit=%d&polygon_geojson=1&countrycodes=vn&accept-language=vi",
+                nominatimServerUrl, encodedQuery, Constants.MAX_SEARCH_RESULTS);
 
-        lastNormalizedQuery = normalizeString(query);
+        lastNormalizedQuery = Utils.normalizeForSearch(query);
 
-        HttpURLConnection connection = (HttpURLConnection) URI.create(apiUrl).toURL().openConnection();
-        connection.setRequestMethod("GET");
-        connection.setRequestProperty("User-Agent", USER_AGENT);
-        connection.setRequestProperty("Accept-Charset", StandardCharsets.UTF_8.toString());
-
-        int responseCode = connection.getResponseCode();
-        if (responseCode == HttpURLConnection.HTTP_OK) {
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder response = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                response.append(line);
-            }
-            reader.close();
-            return parseSearchResponse(response.toString());
-        } else {
-            handleErrorResponse(connection, responseCode, "Nominatim place search");
-            return new ArrayList<>();
-        }
+        HttpResponse<String> response = executeGet(apiUrl, "Nominatim place search");
+        return parseSearchResponse(response.body());
     }
 
     @Override
     public Place reverseGeocode(double latitude, double longitude) throws IOException {
-        if (nominatimServerUrl == null || nominatimServerUrl.trim().isEmpty()) {
+        if (nominatimServerUrl.isEmpty()) {
             throw new IllegalStateException("Nominatim server URL is not configured.");
         }
 
-        String reversePath = nominatimServerUrl.startsWith("http://localhost") ? "/reverse.php" : "/reverse";
+        String reversePath = (nominatimServerUrl.startsWith("http://localhost")
+                || nominatimServerUrl.startsWith("http://127.0.0.1"))
+                ? "/reverse.php"
+                : "/reverse";
         String apiUrl = String.format(Locale.US,
                 "%s%s?lat=%f&lon=%f&format=json&addressdetails=1&zoom=18&accept-language=vi",
                 nominatimServerUrl, reversePath, latitude, longitude);
 
-        HttpURLConnection connection = (HttpURLConnection) URI.create(apiUrl).toURL().openConnection();
-        connection.setRequestMethod("GET");
-        connection.setRequestProperty("Accept", "application/json");
-        connection.setRequestProperty("User-Agent", USER_AGENT);
-
-        int responseCode = connection.getResponseCode();
-        if (responseCode == HttpURLConnection.HTTP_OK) {
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder response = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                response.append(line);
-            }
-            reader.close();
-            return parseReverseResponse(response.toString(), latitude, longitude);
-        } else {
-            log.error("Nominatim reverse geocoding error: HTTP {}", responseCode);
-            return null;
+        try {
+            HttpResponse<String> response = executeGet(apiUrl, "Nominatim reverse geocoding");
+            return parseReverseResponse(response.body(), latitude, longitude);
+        } catch (IOException e) {
+            log.error("Nominatim reverse geocoding failed: {}", e.getMessage());
+            throw e;
         }
     }
 
@@ -138,16 +100,35 @@ public class GeocodingService implements IGeocodingService {
         return lastNormalizedQuery;
     }
 
+    private HttpResponse<String> executeGet(String apiUrl, String apiName) throws IOException {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(apiUrl))
+                .timeout(Duration.ofMillis(Constants.HTTP_TIMEOUT_MS))
+                .header("User-Agent", Constants.USER_AGENT)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+
+        try {
+            HttpResponse<String> response = httpClient.send(request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                log.error("{} API error: HTTP {} - {}", apiName, response.statusCode(), response.body());
+                throw new IOException(apiName + " API returned HTTP " + response.statusCode());
+            }
+            return response;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(apiName + " request was interrupted.", e);
+        }
+    }
+
     /**
      * Parses Nominatim search response JSON.
      */
-    private List<Place> parseSearchResponse(String jsonResponse) {
+    List<Place> parseSearchResponse(String jsonResponse) {
         List<Place> foundPlaces = new ArrayList<>();
         JsonArray resultsArray = JsonParser.parseString(jsonResponse).getAsJsonArray();
-
-        if (resultsArray.isEmpty()) {
-            return foundPlaces;
-        }
 
         for (int i = 0; i < resultsArray.size(); i++) {
             JsonObject placeObject = resultsArray.get(i).getAsJsonObject();
@@ -162,11 +143,13 @@ public class GeocodingService implements IGeocodingService {
         return foundPlaces;
     }
 
-    /**
-     * Parses a single place from JSON object.
-     */
     private Place parsePlaceFromJson(JsonObject placeObject) {
-        String displayName = placeObject.has("display_name") ? placeObject.get("display_name").getAsString()
+        if (!placeObject.has("lat") || !placeObject.has("lon")) {
+            return null;
+        }
+
+        String displayName = placeObject.has("display_name") && !placeObject.get("display_name").isJsonNull()
+                ? placeObject.get("display_name").getAsString()
                 : "No display name";
         double lat = placeObject.get("lat").getAsDouble();
         double lon = placeObject.get("lon").getAsDouble();
@@ -176,29 +159,26 @@ public class GeocodingService implements IGeocodingService {
         double importance = parseImportance(placeObject);
         String placeId = parsePlaceId(placeObject);
 
-        // Parse name and address
         String[] nameAndAddress = parseNameAndAddress(placeObject, displayName);
-        String name = nameAndAddress[0];
-        String address = nameAndAddress[1];
-
-        return new Place(placeId, name, lat, lon, address, boundingBox, geoJsonString, importance);
+        return new Place(placeId, nameAndAddress[0], lat, lon, nameAndAddress[1], boundingBox, geoJsonString, importance);
     }
 
     /**
-     * Parses reverse geocoding response.
+     * Parses reverse geocoding response JSON.
      */
-    private Place parseReverseResponse(String jsonResponse, double originalLat, double originalLng) {
+    Place parseReverseResponse(String jsonResponse, double originalLat, double originalLng) {
         JsonObject resultObject = JsonParser.parseString(jsonResponse).getAsJsonObject();
 
         if (resultObject.has("error")) {
-            log.error("Nominatim error: {}", resultObject.get("error").getAsString());
+            log.warn("Nominatim reverse geocoding returned error: {}", resultObject.get("error").getAsString());
             return null;
         }
 
         double lat = resultObject.has("lat") ? resultObject.get("lat").getAsDouble() : originalLat;
         double lon = resultObject.has("lon") ? resultObject.get("lon").getAsDouble() : originalLng;
-        String displayName = resultObject.has("display_name") ? resultObject.get("display_name").getAsString()
-                : "No display name";
+        String displayName = resultObject.has("display_name") && !resultObject.get("display_name").isJsonNull()
+                ? resultObject.get("display_name").getAsString()
+                : String.format(Locale.US, "%.5f, %.5f", lat, lon);
 
         double[] boundingBox = parseBoundingBox(resultObject);
         String geoJsonString = parseGeoJson(resultObject);
@@ -218,8 +198,6 @@ public class GeocodingService implements IGeocodingService {
 
         return new Place(placeId, name, lat, lon, address, boundingBox, geoJsonString);
     }
-
-    // Helper methods for parsing
 
     private double[] parseBoundingBox(JsonObject obj) {
         if (obj.has("boundingbox") && obj.get("boundingbox").isJsonArray()) {
@@ -252,18 +230,23 @@ public class GeocodingService implements IGeocodingService {
     }
 
     private String parsePlaceId(JsonObject obj) {
-        if (obj.has("osm_type") && obj.has("osm_id")) {
-            return obj.get("osm_type").getAsString().substring(0, 1).toUpperCase()
-                    + obj.get("osm_id").getAsString();
-        } else if (obj.has("place_id")) {
+        if (obj.has("osm_type") && obj.has("osm_id")
+                && !obj.get("osm_type").isJsonNull() && !obj.get("osm_id").isJsonNull()) {
+            String osmType = obj.get("osm_type").getAsString();
+            if (!osmType.isEmpty()) {
+                return osmType.substring(0, 1).toUpperCase(Locale.ROOT) + obj.get("osm_id").getAsString();
+            }
+        }
+        if (obj.has("place_id") && !obj.get("place_id").isJsonNull()) {
             return "nominatim_" + obj.get("place_id").getAsString();
         }
-        return "unknown_id";
+        // Return null so Place.equals falls back to coordinates/name/address instead of colliding on "unknown_id"
+        return null;
     }
 
     private String[] parseNameAndAddress(JsonObject placeObject, String displayName) {
-        String name = null;
-        String address = null;
+        String name;
+        String address = "";
 
         int firstCommaIndex = displayName.indexOf(',');
         if (firstCommaIndex > 0) {
@@ -273,16 +256,27 @@ public class GeocodingService implements IGeocodingService {
             }
         } else {
             name = displayName;
-            address = "";
         }
 
-        if (placeObject.has("addressdetails") && placeObject.get("addressdetails").isJsonObject()) {
-            JsonObject addressDetailsObj = placeObject.getAsJsonObject("addressdetails");
-            String extractedName = extractNameFromAddressDetails(addressDetailsObj);
-            if (extractedName != null && !extractedName.isEmpty()) {
-                name = extractedName;
+        // Nominatim format=json&addressdetails=1 returns the object under key "address"
+        JsonObject addressObj = null;
+        if (placeObject.has("address") && placeObject.get("address").isJsonObject()) {
+            addressObj = placeObject.getAsJsonObject("address");
+        } else if (placeObject.has("addressdetails") && placeObject.get("addressdetails").isJsonObject()) {
+            addressObj = placeObject.getAsJsonObject("addressdetails");
+        }
+
+        if (addressObj != null) {
+            if (placeObject.has("name") && !placeObject.get("name").isJsonNull()
+                    && !placeObject.get("name").getAsString().isBlank()) {
+                name = placeObject.get("name").getAsString().trim();
+            } else {
+                String extractedName = extractNameFromAddressDetails(addressObj);
+                if (extractedName != null && !extractedName.isEmpty()) {
+                    name = extractedName;
+                }
             }
-            String constructedAddress = buildDetailedAddress(addressDetailsObj);
+            String constructedAddress = buildDetailedAddress(addressObj);
             if (!constructedAddress.isEmpty()) {
                 address = constructedAddress;
             }
@@ -307,14 +301,14 @@ public class GeocodingService implements IGeocodingService {
         if (addressObj.has("road") && addressObj.has("house_number")) {
             return addressObj.get("house_number").getAsString() + " " + addressObj.get("road").getAsString();
         }
-        if (addressObj.has("road"))
-            return addressObj.get("road").getAsString();
         if (addressObj.has("amenity"))
             return addressObj.get("amenity").getAsString();
-        if (addressObj.has("shop"))
-            return addressObj.get("shop").getAsString();
         if (addressObj.has("tourism"))
             return addressObj.get("tourism").getAsString();
+        if (addressObj.has("shop"))
+            return addressObj.get("shop").getAsString();
+        if (addressObj.has("road"))
+            return addressObj.get("road").getAsString();
         return null;
     }
 
@@ -361,49 +355,26 @@ public class GeocodingService implements IGeocodingService {
         appendAddressComponent(sb, addressObj, "state");
         appendAddressComponent(sb, addressObj, "postcode");
         appendAddressComponent(sb, addressObj, "country");
-
-        String result = sb.toString().trim();
-        if (result.endsWith(",")) {
-            result = result.substring(0, result.length() - 1);
-        }
-        return result;
+        return sb.toString().trim();
     }
 
     private void appendAddressComponent(StringBuilder builder, JsonObject addressObject, String key) {
-        if (addressObject.has(key)) {
-            if (builder.length() > 0) {
-                builder.append(", ");
+        if (addressObject.has(key) && !addressObject.get(key).isJsonNull()) {
+            String val = addressObject.get(key).getAsString().trim();
+            if (!val.isEmpty()) {
+                if (builder.length() > 0) {
+                    builder.append(", ");
+                }
+                builder.append(val);
             }
-            builder.append(addressObject.get(key).getAsString());
-        }
-    }
-
-    private void handleErrorResponse(HttpURLConnection connection, int responseCode, String apiName)
-            throws IOException {
-        log.error("{} API error: HTTP {} - {}", apiName, responseCode, connection.getResponseMessage());
-        try (BufferedReader errorReader = new BufferedReader(new InputStreamReader(connection.getErrorStream()))) {
-            StringBuilder errorResponse = new StringBuilder();
-            String errorLine;
-            while ((errorLine = errorReader.readLine()) != null) {
-                errorResponse.append(errorLine);
-            }
-            log.error("{} error details: {}", apiName, errorResponse);
-            throw new IOException(
-                    "Error calling " + apiName + " API: " + responseCode + ". Details: " + errorResponse.toString());
-        } catch (IOException e) {
-            throw new IOException(
-                    "Error calling " + apiName + " API: " + responseCode + ". Could not read error details.");
         }
     }
 
     /**
-     * Normalizes an input string for comparison.
+     * Normalizes an input string for comparison (delegates to {@link Utils#normalizeForSearch(String)}).
      */
     public static String normalizeString(String input) {
-        if (input == null)
-            return "";
-        String temp = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD);
-        temp = temp.replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
-        return temp.toLowerCase().replaceAll("[^a-z0-9 ]", "").trim();
+        String normalized = Utils.normalizeForSearch(input);
+        return normalized != null ? normalized : "";
     }
 }

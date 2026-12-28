@@ -1,124 +1,107 @@
-# 🗺️ Tour Route Planner
+# Tour Route Planner
 
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen)
 ![Java](https://img.shields.io/badge/Java-17+-orange)
 ![JavaFX](https://img.shields.io/badge/JavaFX-21-blue)
 ![Maven](https://img.shields.io/badge/Maven-3.6+-red)
-![License](https://img.shields.io/badge/License-MIT-green)
 
-A professional JavaFX application for planning and visualizing tourist routes, featuring interactive maps, turn-by-turn navigation, and route optimization.
+A JavaFX desktop application for planning and visualizing tourist routes in Vietnam, featuring interactive Leaflet maps, turn-by-turn navigation, and TSP route optimization.
 
-## ✨ Features
+## Features
 
-### 🗺️ Interactive Mapping
+### Interactive Mapping
+- **JavaFX WebView + Leaflet 1.9.4**: Free, cross-platform, license-free embedded map rendering (no JxBrowser required).
+- **OpenStreetMap & MapTiler**: Works out of the box with OpenStreetMap tiles, with optional MapTiler Outdoor tile support.
+- **Place Search & Geocoding**: Forward geocoding with debounced auto-suggestions via Nominatim API (with Vietnamese diacritic normalization).
+- **Reverse Geocoding**: Click anywhere on the map to look up and add the location asynchronously.
+- **GeoJSON & Bounding Box Highlighting**: Highlights selected places directly on the map.
 
-- **Smart Map Integration**: Powered by JxBrowser and OpenLayers.
-- **MapTiler Integration**: High-quality vector tiles.
-- **Search & Geocoding**: Find any place using Nominatim API.
-- **Reverse Geocoding**: Click anywhere on the map to get the address.
+### Routing & Optimization
+- **OSRM Powered**: Uses `/trip/v1/driving` to optimize stop visiting order (keeping stop #1 fixed) when clicking **Find Optimal Route**, and `/route/v1/driving` for fixed-order recalculation after manual reordering.
+- **Multi-Segment Coloring**: Numbered markers (`1, 2, 3...`) matching route table order, with distinct colors for each leg.
+- **Turn-by-Turn Directions**: Collapsible directions panel showing total distance, estimated travel time, and step-by-step instructions.
+- **Save & Load**: UTF-8 JSON persistence for routes and places.
 
-### 🚗 Advanced Routing
+### UI/UX & Shortcuts
+- **Light & Dark Mode**: Toggle theme directly from the header.
+- **Responsive Layout**: Split pane with dynamic text wrapping and automatic Leaflet map resizing.
+- **Async Requests**: Non-blocking HTTP calls using Java 17 `HttpClient` + `CompletableFuture` with loading indicators.
 
-- **OSRM Powered**: Fast and accurate routing engine.
-- **Turn-by-urn Directions**: Detailed navigation instructions.
-- **Route Management**: Add, remove, and reorder stops easily.
-- **Save & Load**: Persist your favorite routes as JSON files.
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl` + `S` | Save Route |
+| `Ctrl` + `O` | Load Route |
+| `Ctrl` + `F` | Focus Search Box |
+| `Delete` | Remove Selected Place (when not typing in a text field) |
+| `Escape` | Clear Highlight (and Search Box when focused) |
 
-### 🎨 Modern UI/UX
-
-- **Glassmorphism Design**: Modern, sleek interface with glass effects.
-- **Dark Mode**: Fully supported dark theme for night usage.
-- **Responsive Layout**: Adapts to different window sizes.
-- **Keyboard Shortcuts**: Fast navigation with hotkeys.
-
-## ⌨️ Keyboard Shortcuts
-
-| Shortcut     | Action                    |
-| ------------ | ------------------------- |
-| `Ctrl` + `S` | 💾 Save Route             |
-| `Ctrl` + `O` | 📂 Load Route             |
-| `Ctrl` + `F` | 🔍 Focus Search Box       |
-| `Delete`     | 🗑️ Remove Selected Place  |
-| `Escape`     | ❌ Clear Selection/Search |
-
-## 🏗️ Architecture
-
-The project follows a **Clean Architecture** and **SOLID** principles approach:
+## Architecture
 
 ```
 src/main/java/tourrouteplanner
-├── controller/       # UI Logic & Event Handlers
-│   ├── MainController.java
-│   ├── MapHelper.java
-│   ├── SearchHelper.java
-│   └── RouteHelper.java
-├── model/            # Data Models (Place, Route)
-├── service/          # Business Logic
-│   ├── RoutingService.java    # OSRM integration
-│   ├── GeocodingService.java  # Nominatim integration
-│   └── StorageService.java    # JSON persistence
-├── util/             # Cross-cutting concerns
+├── Main.java                 # JavaFX entry point & lifecycle
+├── controller/
+│   ├── MainController.java   # UI coordinator & keyboard shortcuts
+│   ├── MapHelper.java        # JavaFX WebView + Leaflet JS bridge
+│   ├── SearchHelper.java     # Place search & debounced suggestions
+│   └── RouteHelper.java      # Route table management & routing
+├── model/
+│   ├── Place.java
+│   └── Route.java
+├── service/
+│   ├── IGeocodingService.java / GeocodingService.java  # Nominatim (HttpClient)
+│   ├── IRoutingService.java   / RoutingService.java    # OSRM /route & /trip (HttpClient)
+│   └── IStorageService.java   / StorageService.java    # Pure UTF-8 JSON persistence
+└── util/
     ├── Constants.java
-    └── InstructionFormatter.java
+    ├── InstructionFormatter.java
+    ├── Messages.java
+    └── Utils.java
 ```
 
-### 📝 Professional Logging
+Logs are written to console and `logs/tourrouteplanner.log` via SLF4J + Logback.
 
-- **SLF4J + Logback**: Fully implemented structured logging.
-- **Log Rotation**: Automatic log file rotation and archiving.
-- **Console & File**: Logs output to both console and `logs/app.log`.
-
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
-
 - **Java 17+**
 - **Maven 3.6+**
-- **JxBrowser License** (Required)
-- **MapTiler API Key** (Free tier available)
 
-### Configuration
+No commercial license or API key is required to run the app!
 
-1. Clone the repository:
+### Optional Configuration
+Copy `src/main/resources/config.properties.example` to `src/main/resources/config.properties` to override defaults:
 
-   ```bash
-   git clone <your-repo-url>
-   cd TourRoutePlanner
-   ```
+```properties
+# Optional: MapTiler API key (falls back to OpenStreetMap if omitted)
+# maptiler.api.key=YOUR_MAPTILER_API_KEY
 
-2. Create `src/main/resources/config.properties`:
+# Optional: Local self-hosted servers
+# osrm.server.url=http://localhost:5000
+# nominatim.server.url=http://localhost:8080
+```
 
-   ```properties
-   jxbrowser.license.key=YOUR_LICENSE_KEY
-   maptiler.api.key=YOUR_API_KEY
-   # Optional: Local server overrides
-   # osrm.server.url=http://localhost:5000
-   # nominatim.server.url=http://localhost:8080
-   ```
+### Build, Test & Run
 
-3. Build and Run:
-   ```bash
-   mvn clean javafx:run
-   ```
+```bash
+mvn test
+mvn clean javafx:run
+```
 
-### 🐳 Docker (Optional)
-
-Run a local Nominatim server for offline geocoding:
+### Docker (Optional)
+Run a local Nominatim server for Vietnam:
 
 ```bash
 docker-compose up -d
 ```
 
-Update `config.properties` to use `http://localhost:8080`.
+Then set `nominatim.server.url=http://localhost:8080` in `config.properties`.
 
-## 🛠️ Technologies
+## Technologies
+- **JavaFX 21** (`javafx-controls`, `javafx-fxml`, `javafx-web`)
+- **Leaflet 1.9.4** (OpenStreetMap / MapTiler tiles)
+- **OSRM** (`/route/v1` & `/trip/v1`) & **Nominatim**
+- **Gson**, **SLF4J / Logback**, **JUnit 5**
 
-- **JavaFX 21**: Modern desktop UI toolkit.
-- **JxBrowser 7**: Chromium-based browser embedding.
-- **OpenLayers**: Advanced map visualization.
-- **Gson**: JSON data handling.
-- **SLF4J / Logback**: Industry-standard logging.
-
-## 👥 Author
-
+## Author
 - **Cao Thang**

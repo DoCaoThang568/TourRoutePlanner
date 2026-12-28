@@ -1,716 +1,487 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
-    <title>Map - OpenLayers</title>
+    <title>Map - Leaflet</title>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link
       rel="stylesheet"
-      href="https://cdn.jsdelivr.net/npm/ol@v9.0.0/ol.css"
+      href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
     />
     <style>
-      body {
-        margin: 0;
-        padding: 0;
-      }
+      html,
+      body,
       #mapDiv {
         width: 100%;
-        height: 100vh;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
         background-color: #f0f0f0;
+        font-family: "Segoe UI", Arial, sans-serif;
       }
-      .ol-popup {
-        position: absolute;
-        background-color: white;
-        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-        padding: 15px;
-        border-radius: 10px;
-        border: 1px solid #cccccc;
-        bottom: 12px;
-        left: -50px; /* Will be adjusted by OpenLayers */
-        min-width: 180px;
-        transform: translateX(
-          -50%
-        ); /* Helps in centering if left is set to 50% of marker */
-      }
-      .ol-popup:after,
-      .ol-popup:before {
-        top: 100%;
-        border: solid transparent;
-        content: " ";
-        height: 0;
-        width: 0;
-        position: absolute;
-        pointer-events: none;
-      }
-      .ol-popup:after {
-        border-top-color: white;
-        border-width: 10px;
-        left: 50%;
-        margin-left: -10px;
-      }
-      .ol-popup:before {
-        border-top-color: #cccccc;
-        border-width: 11px;
-        left: 50%;
-        margin-left: -11px;
-      }
-      .ol-popup-closer {
-        text-decoration: none;
-        position: absolute;
-        top: 2px;
-        right: 8px;
-        color: #333; /* Make closer more visible */
-      }
-      .ol-popup-closer:after {
-        content: "✖";
-      }
-      #popup-content {
+
+      .map-error {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        padding: 24px;
+        text-align: center;
+        color: #475569;
         font-size: 14px;
-        font-family: Arial, sans-serif;
+        box-sizing: border-box;
+      }
+
+      .numbered-marker-wrapper {
+        background: transparent;
+        border: none;
+      }
+
+      .numbered-marker {
+        width: 30px;
+        height: 30px;
+        border-radius: 50%;
+        background-color: #2563eb;
+        border: 2px solid #ffffff;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+        box-sizing: border-box;
+      }
+
+      .leaflet-popup-content {
+        font-size: 13px;
+        line-height: 1.4;
+        margin: 10px 14px;
+      }
+
+      .leaflet-popup-content b {
+        color: #0f172a;
+      }
+
+      .leaflet-popup-content .popup-desc {
+        color: #475569;
+        margin-top: 4px;
       }
     </style>
   </head>
   <body>
     <div id="mapDiv"></div>
-    <div id="popup" class="ol-popup">
-      <a href="#" id="popup-closer" class="ol-popup-closer"></a>
-      <div id="popup-content"></div>
-    </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/ol@v9.0.0/dist/ol.js"></script>
+    <script
+      src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
     <script>
-      // Main script to initialize and manage OpenLayers map,
-      // including marker display (via functions called from Java),
-      // popup handling and Java communication.
+      let mapInstance = null;
+      let markerLayer = null;
+      let routeLayer = null;
+      let highlightLayer = null;
+      let markerCoordsOrder = [];
 
-      let mapInstance = null; // Main OpenLayers map object
-      let markerLayer = null; // Layer containing markers on the map
-      let routeLayer = null; // Layer displaying drawn route (managed by Java)
-      let highlightLayer = null; // New layer for displaying highlight areas
-      let popupOverlay = null; // Overlay for displaying detailed info (popup) when clicking marker
-      let popupContentElement = null; // DOM element containing popup content
-      let popupCloserElement = null; // DOM element to close popup
-      const hanoiCoords = ol.proj.fromLonLat([105.8342, 21.0278]); // Default center coordinates: Hanoi
-      // window.MAPTILER_API_KEY will be injected by Java
+      const DEFAULT_CENTER = [21.0278, 105.8342]; // Hanoi, Vietnam
+      const DEFAULT_ZOOM = 6;
+      const ROUTE_COLORS = [
+        "#2563eb", // Blue
+        "#059669", // Green
+        "#d97706", // Orange
+        "#be123c", // Red
+        "#7c3aed", // Purple
+        "#0369a1", // Ocean blue
+        "#16a34a", // Dark green
+        "#c2410c", // Dark orange
+        "#b91c1c", // Dark red
+        "#6d28d9", // Dark purple
+      ];
 
-      // Ensure javaConnector object (bridge to Java) is ready before calling callback.
-      // This function will continuously check for window.javaConnector every 100ms.
-      function whenJavaConnectorReady(callback) {
-        if (window.javaConnector) {
-          console.log("map.html: javaConnector is ready.");
-          callback();
-        } else {
-          console.log("Waiting for javaConnector...");
-          setTimeout(() => whenJavaConnectorReady(callback), 100);
-        }
-      }
-
-      // New function to zoom map to a specific bounding box.
-      // Bounding box is passed as [southLat, northLat, westLon, eastLon].
-      function zoomToBoundingBox(southLat, northLat, westLon, eastLon) {
-        console.log(
-          `map.html: zoomToBoundingBox called with S:${southLat}, N:${northLat}, W:${westLon}, E:${eastLon}`
-        );
-        if (!mapInstance) {
-          console.error(
-            "map.html: zoomToBoundingBox - mapInstance is not initialized."
-          );
-          return;
-        }
-        try {
-          const extent = ol.proj.transformExtent(
-            [westLon, southLat, eastLon, northLat],
-            "EPSG:4326",
-            mapInstance.getView().getProjection()
-          );
-          console.log("map.html: Transformed extent for fit:", extent);
-          mapInstance.getView().fit(extent, {
-            padding: [50, 50, 50, 50], // Add some padding around bounding box
-            duration: 1000, // Animation duration (ms)
-            maxZoom: 17, // Limit max zoom to avoid too much detail
-          });
-          console.log("map.html: map.getView().fit() called successfully.");
-        } catch (error) {
-          console.error("map.html: Error in zoomToBoundingBox:", error);
-        }
-      }
-
-      // Initialize OpenLayers map with provided API key.
-      // If API key is missing or there's an error, map will use OpenStreetMap as fallback.
-      // This function is typically called from Java after MAPTILER_API_KEY has been injected into window.
-      function initializeMapWithApiKey(useFallback = false) {
-        console.log("map.html: initializeMapWithApiKey called.");
-        if (mapInstance) {
-          // If map already initialized, don't reinitialize
-          console.log("Map already initialized.");
-          return;
-        }
-
-        const apiKey = window.MAPTILER_API_KEY;
-        let tileSource; // Data source for Tile layer (base map)
-
-        if (!useFallback && apiKey) {
-          console.log("Using MapTiler Outdoor map with API key.");
-          tileSource = new ol.source.XYZ({
-            url: `https://api.maptiler.com/maps/outdoor-v2/{z}/{x}/{y}.png?key=${apiKey}`,
-            attributions:
-              '<a href="https://www.maptiler.com/copyright/" target="_blank">&copy; MapTiler</a> <a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>',
-            tileSize: 512, // MapTiler typically uses tileSize 512 for certain styles
-          });
-        } else {
-          // Case: no API key or fallback requested
-          if (useFallback) {
-            console.warn(
-              "MapTiler API Key not available or error, falling back to OpenStreetMap."
-            );
-          } else if (!apiKey) {
-            console.warn(
-              "MapTiler API Key not provided by Java, falling back to OpenStreetMap."
-            );
-          }
-          tileSource = new ol.source.OSM(); // Use OpenStreetMap as fallback
-        }
-
-        // Get DOM elements for popup
-        const popupContainer = document.getElementById("popup");
-        popupContentElement = document.getElementById("popup-content");
-        popupCloserElement = document.getElementById("popup-closer");
-
-        // Create Overlay object for popup
-        popupOverlay = new ol.Overlay({
-          element: popupContainer, // HTML element for popup
-          autoPan: {
-            // Auto-pan map to show popup fully
-            animation: {
-              duration: 250, // Animation duration (ms)
-            },
-          },
-        });
-
-        // Handle popup close event
-        popupCloserElement.onclick = function () {
-          popupOverlay.setPosition(undefined); // Hide popup
-          popupCloserElement.blur(); // Remove focus from close button
-          return false;
-        };
-
-        // Initialize marker layer
-        markerLayer = new ol.layer.Vector({
-          source: new ol.source.Vector(), // Empty vector source initially
-          style: new ol.style.Style({
-            image: new ol.style.Icon({
-              anchor: [0.5, 1], // Icon anchor point (0.5, 1) is at center bottom
-              src: "icons/custom_marker.png", // Path to custom marker image file
-              scale: 0.1, // Icon scale factor
-              // Anchor may need adjustment depending on icon shape
-            }),
-          }),
-        });
-
-        // Initialize route layer
-        routeLayer = new ol.layer.Vector({
-          source: new ol.source.Vector(), // Empty vector source initially
-          style: new ol.style.Style({
-            stroke: new ol.style.Stroke({
-              // Style for line drawing
-              color: "blue", // Line color
-              width: 3, // Line width
-            }),
-          }),
-        });
-
-        // Initialize highlight layer
-        highlightLayer = new ol.layer.Vector({
-          source: new ol.source.Vector(),
-          style: new ol.style.Style({
-            stroke: new ol.style.Stroke({
-              color: "rgba(0, 255, 255, 0.8)", // Cyan border color, slightly transparent
-              width: 3,
-            }),
-            fill: new ol.style.Fill({
-              color: "rgba(0, 255, 255, 0.1)", // Cyan fill color, very transparent
-            }),
-          }),
-          zIndex: 1, // Ensure highlightLayer is above base map but below marker/route if needed
-        });
-
-        // Initialize main map object (mapInstance)
-        mapInstance = new ol.Map({
-          target: "mapDiv", // ID of div containing the map
-          layers: [
-            // List of layers on the map
-            new ol.layer.Tile({ source: tileSource }), // Base map layer
-            highlightLayer, // Add highlightLayer to map
-            markerLayer, // Marker layer
-            routeLayer, // Route layer
-          ],
-          overlays: [popupOverlay], // Add popup overlay to map
-          view: new ol.View({
-            // Initial map view configuration
-            center: hanoiCoords, // Map center
-            zoom: 6, // Initial zoom level
-          }),
-        });
-
-        // Handle map click event
-        mapInstance.on("click", function (event) {
-          // Check if there's a feature (marker) at the clicked position
-          const feature = mapInstance.forEachFeatureAtPixel(
-            event.pixel,
-            function (featureCandidate, layerCandidate) {
-              // Ensure this feature belongs to markerLayer and has 'name' property (to distinguish from other features like route lines)
-              if (
-                layerCandidate === markerLayer &&
-                featureCandidate.get("name")
-              ) {
-                return featureCandidate; // Return marker if found
-              }
-              return undefined; // Skip if not a desired marker
-            }
-          );
-
-          if (feature) {
-            // If clicked on a marker
-            const coordinates = feature.getGeometry().getCoordinates(); // Get marker coordinates
-            popupOverlay.setPosition(coordinates); // Show popup at marker coordinates
-            // Create popup content
-            let content = "<b>" + feature.get("name") + "</b>";
-            const description = feature.get("description");
-            if (description) {
-              content += "<br>" + description;
-            }
-            popupContentElement.innerHTML = content; // Set popup content
-          } else {
-            // If not clicking on any marker (clicking empty area on map)
-            console.log("map.html: Map clicked at pixel: ", event.pixel);
-            const coords = mapInstance.getCoordinateFromPixel(event.pixel); // Get geographic coordinates from pixel
-            const lonLat = ol.proj.toLonLat(coords); // Convert to LonLat
-            console.log("map.html: Map clicked at LonLat: ", lonLat);
-            // Call Java function to handle map click (e.g., reverse geocoding)
-            whenJavaConnectorReady(() => {
-              if (
-                window.javaConnector &&
-                typeof window.javaConnector.handleMapClick === "function"
-              ) {
-                console.log(
-                  "map.html: Calling javaConnector.handleMapClick with Lon: " +
-                    lonLat[0] +
-                    ", Lat: " +
-                    lonLat[1]
-                );
-                window.javaConnector.handleMapClick(lonLat[1], lonLat[0]); // Note order: Lat, Lon
-              } else {
-                console.error(
-                  "map.html: javaConnector.handleMapClick is not available or not a function."
-                );
-              }
-            });
-          }
-        });
-        console.log(
-          "map.html: OpenLayers map initialized with new base layer and popup."
-        );
-      }
-
-      // New function to highlight a geographic object from GeoJSON string
-      // GeoJSON string is expected in EPSG:4326 format
-      function highlightGeoJsonFeature(geoJsonString) {
-        console.log(
-          "map.html: highlightGeoJsonFeature called with GeoJSON string:",
-          geoJsonString
-        );
-        if (!mapInstance || !highlightLayer) {
-          console.error(
-            "map.html: highlightGeoJsonFeature - mapInstance or highlightLayer is not initialized."
-          );
-          return;
-        }
-        clearHighlight(); // Clear old highlights
-
-        if (!geoJsonString || geoJsonString.trim() === "") {
-          console.log(
-            "map.html: highlightGeoJsonFeature - GeoJSON string is empty, nothing to highlight."
-          );
-          return;
-        }
-
-        try {
-          const geoJsonFormat = new ol.format.GeoJSON();
-          // Read feature from GeoJSON string. Data from Nominatim is EPSG:4326.
-          // Need to transform feature to map projection.
-          const feature = geoJsonFormat.readFeature(geoJsonString, {
-            dataProjection: "EPSG:4326", // Input GeoJSON data projection
-            featureProjection: mapInstance.getView().getProjection(), // Current map projection
-          });
-
-          if (feature) {
-            highlightLayer.getSource().addFeature(feature);
-            console.log("map.html: GeoJSON feature highlighted successfully.");
-          } else {
-            console.warn(
-              "map.html: Could not parse GeoJSON string into a feature."
-            );
-          }
-        } catch (error) {
-          console.error("map.html: Error in highlightGeoJsonFeature:", error);
-          // Could try to highlight bounding box as fallback if info available
-        }
-      }
-
-      // Function to highlight a bounding box on the map
-      // s: southLat, n: northLat, w: westLon, e: eastLon
-      function highlightBoundingBox(southLat, northLat, westLon, eastLon) {
-        console.log(
-          `map.html: highlightBoundingBox called with S:${southLat}, N:${northLat}, W:${westLon}, E:${eastLon}`
-        );
-        if (!mapInstance || !highlightLayer) {
-          console.error(
-            "map.html: highlightBoundingBox - mapInstance or highlightLayer is not initialized."
-          );
-          return;
-        }
-        try {
-          clearHighlight(); // Clear old highlight first
-
-          const extent = ol.proj.transformExtent(
-            [westLon, southLat, eastLon, northLat],
-            "EPSG:4326",
-            mapInstance.getView().getProjection()
-          );
-          const polygon = ol.geom.Polygon.fromExtent(extent);
-          const feature = new ol.Feature(polygon);
-
-          highlightLayer.getSource().addFeature(feature);
-          console.log("map.html: Bounding box highlighted.");
-        } catch (error) {
-          console.error("map.html: Error in highlightBoundingBox:", error);
-        }
-      }
-
-      // New function to clear all highlights
-      function clearHighlight() {
-        console.log("map.html: clearHighlight called.");
-        if (highlightLayer && highlightLayer.getSource()) {
-          highlightLayer.getSource().clear();
-          console.log("map.html: Highlight cleared.");
-        } else {
-          console.warn(
-            "map.html: Highlight layer or its source is not available to clear highlight."
-          );
-        }
-      }
-
-      // Zoom to fit entire route in view
-      function fitToRoute() {
-        console.log("map.html: fitToRoute called.");
-        if (!mapInstance || !routeLayer || !routeLayer.getSource()) {
-          console.error(
-            "Map or routeLayer not initialized yet or no route available. Cannot fit to route."
-          );
-          return;
-        }
-
-        try {
-          const extent = routeLayer.getSource().getExtent();
-          // Check if extent is valid (not infinity)
-          if (
-            extent &&
-            extent[0] !== Infinity &&
-            extent[1] !== Infinity &&
-            extent[2] !== -Infinity &&
-            extent[3] !== -Infinity
-          ) {
-            console.log("map.html: Fitting map to route extent:", extent);
-            mapInstance.getView().fit(extent, {
-              padding: [80, 80, 80, 80], // Add padding so route doesn't touch screen edges
-              duration: 1000, // Animation duration (ms)
-              maxZoom: 16, // Limit max zoom level
-            });
-            console.log("map.html: Map fitted to route extent.");
-            return true;
-          } else {
-            console.warn("map.html: Invalid route extent, cannot fit map.");
-            return false;
-          }
-        } catch (e) {
-          console.error("map.html: Error in fitToRoute: ", e);
-          return false;
-        }
-      }
-
-      // Add a new marker to the map with index number.
-      // This function is called from Java via javaConnector.
-      function addMapMarker(name, lat, lng, description, index) {
-        console.log(
-          `map.html: addMapMarker called with Name: ${name}, Lat: ${lat}, Lng: ${lng}, Desc: ${description}, Index: ${index}`
-        );
-        if (!mapInstance || !markerLayer) {
-          console.error(
-            "Map or markerLayer not initialized yet. Cannot add marker."
-          );
-          return;
-        }
-        try {
-          const markerCoords = ol.proj.fromLonLat([lng, lat]); // Convert LonLat to map coordinate system
-          const markerFeature = new ol.Feature({
-            geometry: new ol.geom.Point(markerCoords), // Marker geometry is a point
-            name: name, // Place name (used for popup)
-            description: description, // Detailed description (used for popup)
-            index: index, // Index number for display
-          });
-          
-          // Create numbered marker style
-          const markerStyle = new ol.style.Style({
-            image: new ol.style.Circle({
-              radius: 16,
-              fill: new ol.style.Fill({ color: '#2563EB' }),
-              stroke: new ol.style.Stroke({ color: '#FFFFFF', width: 2 }),
-            }),
-            text: new ol.style.Text({
-              text: String(index),
-              font: 'bold 12px Arial',
-              fill: new ol.style.Fill({ color: '#FFFFFF' }),
-              offsetY: 1,
-            }),
-          });
-          
-          markerFeature.setStyle(markerStyle);
-          markerLayer.getSource().addFeature(markerFeature); // Add marker feature to layer source
-          console.log(`map.html: Marker "${name}" (#${index}) added at ${lng},${lat}`);
-        } catch (e) {
-          console.error("map.html: Error in addMapMarker: ", e);
-        }
-      }
-
-      // Draw a route on the map based on list of coordinates.
-      // This function is called from Java.
-      function drawRoute(routeCoordinates) {
-        console.log(
-          "map.html: drawRoute called with " +
-            routeCoordinates.length +
-            " coordinates."
-        );
-        if (!mapInstance || !routeLayer) {
-          console.error(
-            "Map or routeLayer not initialized yet. Cannot draw route."
-          );
-          return;
-        }
-        try {
-          clearRoute(); // Clear old route (if any) before drawing new one
-
-          if (routeCoordinates && routeCoordinates.length > 0) {
-            const olCoordinates = routeCoordinates.map((coord) =>
-              ol.proj.fromLonLat([coord.lng, coord.lat])
-            ); // Convert all coordinates
-
-            // Find current markers on the map
-            let markerCoordinates = [];
-            if (markerLayer && markerLayer.getSource()) {
-              markerLayer
-                .getSource()
-                .getFeatures()
-                .forEach((feature) => {
-                  if (feature.getGeometry() instanceof ol.geom.Point) {
-                    markerCoordinates.push(
-                      feature.getGeometry().getCoordinates()
-                    );
-                  }
-                });
-            }
-
-            // Define colors for each route segment
-            const routeColors = [
-              "#2563eb", // Blue
-              "#059669", // Green
-              "#d97706", // Orange
-              "#be123c", // Red
-              "#7c3aed", // Purple
-              "#0369a1", // Ocean blue
-              "#16a34a", // Dark green
-              "#c2410c", // Dark orange
-              "#b91c1c", // Dark red
-              "#6d28d9", // Dark purple
-            ];
-
-            // If multiple markers, split route into segments between markers
-            if (markerCoordinates.length > 1) {
-              console.log(
-                "map.html: Multiple markers detected. Drawing multi-segment route."
-              );
-
-              // Find points in route closest to each marker
-              const markerPoints = [];
-              markerCoordinates.forEach((markerCoord) => {
-                let closestIdx = 0;
-                let minDistance = Infinity;
-
-                // Find closest point in route for each marker
-                olCoordinates.forEach((routeCoord, idx) => {
-                  const dist = Math.sqrt(
-                    Math.pow(routeCoord[0] - markerCoord[0], 2) +
-                      Math.pow(routeCoord[1] - markerCoord[1], 2)
-                  );
-                  if (dist < minDistance) {
-                    minDistance = dist;
-                    closestIdx = idx;
-                  }
-                });
-
-                markerPoints.push({
-                  index: closestIdx,
-                  coordinate: olCoordinates[closestIdx],
-                });
-              });
-
-              // Sort points by order on route
-              markerPoints.sort((a, b) => a.index - b.index);
-
-              // Create route segments between markers
-              for (let i = 0; i < markerPoints.length - 1; i++) {
-                const startIdx = markerPoints[i].index;
-                const endIdx = markerPoints[i + 1].index;
-                const segmentCoordinates = olCoordinates.slice(
-                  startIdx,
-                  endIdx + 1
-                );
-
-                if (segmentCoordinates.length > 1) {
-                  const colorIndex = i % routeColors.length;
-
-                  // Create feature for this segment
-                  const segmentFeature = new ol.Feature({
-                    geometry: new ol.geom.LineString(segmentCoordinates),
-                  });
-
-                  // Set style with different color for each segment
-                  segmentFeature.setStyle(
-                    new ol.style.Style({
-                      stroke: new ol.style.Stroke({
-                        color: routeColors[colorIndex],
-                        width: 4,
-                      }),
-                    })
-                  );
-
-                  routeLayer.getSource().addFeature(segmentFeature);
-                }
-              }
-            } else {
-              // If only one or no markers, draw route normally with single color
-              console.log("map.html: Single route segment detected.");
-              const routeFeature = new ol.Feature({
-                geometry: new ol.geom.LineString(olCoordinates),
-              });
-
-              routeFeature.setStyle(
-                new ol.style.Style({
-                  stroke: new ol.style.Stroke({
-                    color: routeColors[0], // Default color for single route
-                    width: 4,
-                  }),
-                })
-              );
-
-              routeLayer.getSource().addFeature(routeFeature);
-            }
-
-            console.log("map.html: Route drawn successfully.");
-          } else {
-            console.log(
-              "map.html: No coordinates provided to drawRoute, route cleared."
-            );
-          }
-        } catch (e) {
-          console.error("map.html: Error in drawRoute: ", e);
-        }
-      }
-
-      // Clear all markers from the map.
-      // This function is called from Java.
-      function clearAllMarkers() {
-        console.log("map.html: clearAllMarkers called.");
-        if (markerLayer && markerLayer.getSource()) {
-          markerLayer.getSource().clear(); // Clear all features from marker layer source
-          console.log("map.html: All markers cleared.");
-        } else {
-          console.warn(
-            "map.html: Marker layer or its source is not available to clear markers."
-          );
-        }
-      }
-
-      // Clear current route from the map.
-      // This function is called from Java.
-      function clearRoute() {
-        console.log("map.html: clearRoute called.");
-        if (routeLayer && routeLayer.getSource()) {
-          routeLayer.getSource().clear(); // Clear all features from route layer source
-          console.log("map.html: Route cleared.");
-        } else {
-          console.warn(
-            "map.html: Route layer or its source is not available to clear route."
-          );
-        }
-      }
-
-      // Pan map center to given coordinates (lat, lng) and customize zoom level.
-      // This function is called from Java.
-      function panTo(lat, lng, zoomLevel) {
-        console.log(
-          `map.html: panTo called with Lat: ${lat}, Lng: ${lng}, Zoom: ${zoomLevel}`
-        );
-        if (!mapInstance) {
-          console.error("map.html: mapInstance is not initialized in panTo.");
-          return;
-        }
-        try {
-          const targetCoordinates = ol.proj.fromLonLat([lng, lat]);
-          mapInstance.getView().animate({
-            center: targetCoordinates,
-            zoom:
-              zoomLevel !== undefined
-                ? zoomLevel
-                : mapInstance.getView().getZoom(), // Use zoomLevel if provided, otherwise keep current zoom
-            duration: 800, // Animation duration (ms)
-          });
-          console.log(
-            "map.html: Map panned and zoomed to " +
-              lat +
-              ", " +
-              lng +
-              " with zoom " +
-              (zoomLevel !== undefined ? zoomLevel : "current")
-          );
-        } catch (e) {
-          console.error("map.html: Error in panTo: ", e);
-          logToJava("Error in panTo: " + e.message);
-        }
-      }
-
-      // This function can be called from Java to log from JavaScript side.
-      // Example: window.javaConnector.logJs("A message from JavaScript")
+      // Forward console output to Java logger when javaConnector is installed
       function logToJava(message) {
-        console.log("map.html: logToJava called with message: ", message);
         if (
           window.javaConnector &&
-          typeof window.javaConnector.logJs === "function"
+          typeof window.javaConnector.logFromJs === "function"
         ) {
-          window.javaConnector.logJs(message);
-        } else {
-          console.warn(
-            "javaConnector.logJs is not available. Message not sent to Java."
-          );
+          try {
+            window.javaConnector.logFromJs(String(message));
+          } catch (_) {
+            // Ignore bridge errors during teardown
+          }
         }
       }
 
-      // (Optional) Call initializeMapWithApiKey when script loads if you want map to display immediately
-      // without waiting for Java to call. However, this means API key may not have been injected yet.
-      // For safety, it's best to let Java call this function after injecting API key.
-      // initializeMapWithApiKey(true); // Call with fallback if desired
-      console.log(
-        "map.html script loaded. Waiting for initializeMapWithApiKey call from Java or explicit call."
-      );
+      (function wrapConsole() {
+        const origLog = console.log.bind(console);
+        const origWarn = console.warn.bind(console);
+        const origError = console.error.bind(console);
+
+        console.log = function () {
+          origLog.apply(console, arguments);
+          logToJava(Array.from(arguments).join(" "));
+        };
+        console.warn = function () {
+          origWarn.apply(console, arguments);
+          logToJava("[WARN] " + Array.from(arguments).join(" "));
+        };
+        console.error = function () {
+          origError.apply(console, arguments);
+          logToJava("[ERROR] " + Array.from(arguments).join(" "));
+        };
+      })();
+
+      function escapeHtml(value) {
+        if (value === null || value === undefined) {
+          return "";
+        }
+        return String(value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function whenJavaConnectorReady(callback, retries = 30) {
+        if (window.javaConnector) {
+          callback();
+        } else if (retries > 0) {
+          setTimeout(() => whenJavaConnectorReady(callback, retries - 1), 100);
+        } else {
+          console.error("javaConnector bridge was not available in time.");
+        }
+      }
+
+      function invalidateMapSize() {
+        if (mapInstance) {
+          mapInstance.invalidateSize({ pan: false, debounceMoveend: true });
+        }
+      }
+
+      function initializeMapWithApiKey(useFallback = false) {
+        if (mapInstance) {
+          invalidateMapSize();
+          return;
+        }
+
+        const mapDiv = document.getElementById("mapDiv");
+        if (typeof L === "undefined") {
+          mapDiv.innerHTML =
+            '<div class="map-error">Could not load map library (Leaflet). Please check your internet connection.</div>';
+          console.error("Leaflet library failed to load from CDN.");
+          return;
+        }
+
+        mapInstance = L.map("mapDiv", {
+          center: DEFAULT_CENTER,
+          zoom: DEFAULT_ZOOM,
+          renderer: L.svg(), // More reliable than canvas inside JavaFX WebView
+          zoomControl: true,
+        });
+
+        const apiKey = window.MAPTILER_API_KEY;
+        let tileLayer;
+        if (!useFallback && apiKey) {
+          console.log("Using MapTiler Outdoor tiles.");
+          tileLayer = L.tileLayer(
+            `https://api.maptiler.com/maps/outdoor-v2/256/{z}/{x}/{y}.png?key=${encodeURIComponent(
+              apiKey
+            )}`,
+            {
+              tileSize: 256,
+              maxZoom: 20,
+              attribution:
+                '&copy; <a href="https://www.maptiler.com/copyright/">MapTiler</a> &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            }
+          );
+        } else {
+          console.log("Using OpenStreetMap tiles.");
+          tileLayer = L.tileLayer(
+            "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            {
+              maxZoom: 19,
+              attribution:
+                '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+            }
+          );
+        }
+        tileLayer.addTo(mapInstance);
+
+        highlightLayer = L.featureGroup().addTo(mapInstance);
+        routeLayer = L.featureGroup().addTo(mapInstance);
+        markerLayer = L.featureGroup().addTo(mapInstance);
+
+        mapInstance.on("click", function (event) {
+          const lat = event.latlng.lat;
+          const lng = event.latlng.lng;
+          whenJavaConnectorReady(() => {
+            if (typeof window.javaConnector.handleMapClick === "function") {
+              window.javaConnector.handleMapClick(lat, lng);
+            }
+          });
+        });
+
+        // Keep Leaflet layout synchronized with JavaFX WebView resizes
+        if (typeof ResizeObserver === "function") {
+          const observer = new ResizeObserver(() => {
+            if (mapDiv.clientWidth > 0 && mapDiv.clientHeight > 0) {
+              invalidateMapSize();
+            }
+          });
+          observer.observe(mapDiv);
+        }
+        setTimeout(invalidateMapSize, 150);
+        setTimeout(invalidateMapSize, 500);
+        console.log("Leaflet map initialized successfully.");
+      }
+
+      function panTo(lat, lng, zoomLevel) {
+        if (!mapInstance) {
+          return;
+        }
+        const targetZoom =
+          zoomLevel !== undefined ? zoomLevel : mapInstance.getZoom();
+        mapInstance.setView([lat, lng], targetZoom, { animate: true });
+      }
+
+      function zoomToBoundingBox(southLat, northLat, westLon, eastLon) {
+        if (!mapInstance) {
+          return;
+        }
+        try {
+          const bounds = L.latLngBounds(
+            [southLat, westLon],
+            [northLat, eastLon]
+          );
+          if (bounds.isValid()) {
+            mapInstance.fitBounds(bounds, {
+              padding: [50, 50],
+              maxZoom: 17,
+              animate: true,
+            });
+          }
+        } catch (error) {
+          console.error("Error in zoomToBoundingBox: " + error.message);
+        }
+      }
+
+      function highlightGeoJson(geoJsonInput) {
+        if (!mapInstance || !highlightLayer) {
+          return;
+        }
+        clearHighlight();
+        if (!geoJsonInput) {
+          return;
+        }
+        try {
+          const geoJsonObj =
+            typeof geoJsonInput === "string"
+              ? JSON.parse(geoJsonInput)
+              : geoJsonInput;
+          const layer = L.geoJSON(geoJsonObj, {
+            style: {
+              color: "#06b6d4",
+              weight: 3,
+              opacity: 0.9,
+              fillColor: "#06b6d4",
+              fillOpacity: 0.12,
+            },
+            pointToLayer: function (_feature, latlng) {
+              return L.circleMarker(latlng, {
+                radius: 8,
+                color: "#06b6d4",
+                weight: 2,
+                fillColor: "#06b6d4",
+                fillOpacity: 0.3,
+              });
+            },
+          });
+          highlightLayer.addLayer(layer);
+        } catch (error) {
+          console.error("Error in highlightGeoJson: " + error.message);
+        }
+      }
+
+      function highlightBoundingBox(southLat, northLat, westLon, eastLon) {
+        if (!mapInstance || !highlightLayer) {
+          return;
+        }
+        clearHighlight();
+        try {
+          const bounds = L.latLngBounds(
+            [southLat, westLon],
+            [northLat, eastLon]
+          );
+          const rect = L.rectangle(bounds, {
+            color: "#06b6d4",
+            weight: 3,
+            opacity: 0.9,
+            fillColor: "#06b6d4",
+            fillOpacity: 0.12,
+          });
+          highlightLayer.addLayer(rect);
+        } catch (error) {
+          console.error("Error in highlightBoundingBox: " + error.message);
+        }
+      }
+
+      function clearHighlight() {
+        if (highlightLayer) {
+          highlightLayer.clearLayers();
+        }
+      }
+
+      function addMapMarker(name, lat, lng, description, index) {
+        if (!mapInstance || !markerLayer) {
+          return;
+        }
+        try {
+          const safeIndex = escapeHtml(index);
+          const icon = L.divIcon({
+            className: "numbered-marker-wrapper",
+            html: `<div class="numbered-marker">${safeIndex}</div>`,
+            iconSize: [30, 30],
+            iconAnchor: [15, 15],
+            popupAnchor: [0, -16],
+          });
+
+          const marker = L.marker([lat, lng], { icon: icon });
+          let popupHtml = `<b>${escapeHtml(name)}</b>`;
+          if (description) {
+            popupHtml += `<div class="popup-desc">${escapeHtml(description)}</div>`;
+          }
+          marker.bindPopup(popupHtml);
+          marker.on("click", function (ev) {
+            L.DomEvent.stopPropagation(ev);
+          });
+
+          markerLayer.addLayer(marker);
+          markerCoordsOrder.push({ lat: lat, lng: lng });
+        } catch (error) {
+          console.error("Error in addMapMarker: " + error.message);
+        }
+      }
+
+      function clearAllMarkers() {
+        if (markerLayer) {
+          markerLayer.clearLayers();
+        }
+        markerCoordsOrder = [];
+      }
+
+      function findSplitIndices(latLngs, orderedWaypoints) {
+        const indices = [];
+        let searchFrom = 0;
+        const lastRouteIdx = latLngs.length - 1;
+
+        for (let i = 0; i < orderedWaypoints.length; i++) {
+          if (i === 0) {
+            indices.push(0);
+            continue;
+          }
+          if (i === orderedWaypoints.length - 1) {
+            indices.push(lastRouteIdx);
+            continue;
+          }
+
+          const wp = orderedWaypoints[i];
+          let closestIdx = searchFrom;
+          let minDistSq = Infinity;
+
+          for (let j = searchFrom; j <= lastRouteIdx; j++) {
+            const dLat = latLngs[j][0] - wp.lat;
+            const dLng = latLngs[j][1] - wp.lng;
+            const distSq = dLat * dLat + dLng * dLng;
+            if (distSq < minDistSq) {
+              minDistSq = distSq;
+              closestIdx = j;
+            }
+          }
+
+          indices.push(closestIdx);
+          searchFrom = closestIdx;
+        }
+        return indices;
+      }
+
+      function drawRoute(routeCoordinates, orderedWaypoints) {
+        if (!mapInstance || !routeLayer) {
+          return;
+        }
+        clearRoute();
+
+        if (!routeCoordinates || routeCoordinates.length < 2) {
+          return;
+        }
+
+        try {
+          const latLngs = routeCoordinates.map((c) => [c.lat, c.lng]);
+          const waypoints =
+            orderedWaypoints && orderedWaypoints.length > 1
+              ? orderedWaypoints
+              : markerCoordsOrder;
+
+          if (waypoints.length > 1) {
+            const splitIndices = findSplitIndices(latLngs, waypoints);
+            for (let i = 0; i < splitIndices.length - 1; i++) {
+              const startIdx = splitIndices[i];
+              const endIdx = splitIndices[i + 1];
+              const segment = latLngs.slice(startIdx, endIdx + 1);
+              if (segment.length >= 2) {
+                L.polyline(segment, {
+                  color: ROUTE_COLORS[i % ROUTE_COLORS.length],
+                  weight: 5,
+                  opacity: 0.9,
+                  lineJoin: "round",
+                  lineCap: "round",
+                }).addTo(routeLayer);
+              }
+            }
+          }
+
+          // Fallback single polyline if segments could not be constructed
+          if (routeLayer.getLayers().length === 0) {
+            L.polyline(latLngs, {
+              color: ROUTE_COLORS[0],
+              weight: 5,
+              opacity: 0.9,
+              lineJoin: "round",
+              lineCap: "round",
+            }).addTo(routeLayer);
+          }
+        } catch (error) {
+          console.error("Error in drawRoute: " + error.message);
+        }
+      }
+
+      function clearRoute() {
+        if (routeLayer) {
+          routeLayer.clearLayers();
+        }
+      }
+
+      function fitToRoute() {
+        if (!mapInstance || !routeLayer) {
+          return false;
+        }
+        try {
+          const bounds = routeLayer.getBounds();
+          if (bounds && bounds.isValid()) {
+            mapInstance.fitBounds(bounds, {
+              padding: [60, 60],
+              maxZoom: 16,
+              animate: true,
+            });
+            return true;
+          }
+        } catch (error) {
+          console.error("Error in fitToRoute: " + error.message);
+        }
+        return false;
+      }
     </script>
   </body>
 </html>

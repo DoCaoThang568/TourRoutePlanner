@@ -2,138 +2,70 @@ package tourrouteplanner.service;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonSyntaxException;
 import com.google.gson.reflect.TypeToken;
-import javafx.stage.FileChooser;
-import javafx.stage.Window;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tourrouteplanner.model.Place;
 import tourrouteplanner.model.Route;
 import tourrouteplanner.util.Constants;
 
-import java.io.*;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 /**
- * Service class responsible for storing and loading application data.
- * This data includes list of places ({@link Place}) and route information
- * ({@link Route}).
- * Uses JSON format for file storage.
+ * Service class responsible for persisting and loading application data
+ * ({@link Place} lists and {@link Route} details) using UTF-8 JSON files.
  */
 public class StorageService implements IStorageService {
+
     private static final Logger log = LoggerFactory.getLogger(StorageService.class);
-    /** Gson object used for converting between Java objects and JSON strings. */
     private final Gson gson;
 
     /**
-     * Static inner class encapsulating data loaded from a route file.
-     * Includes list of places and detailed route information.
+     * Container encapsulating data loaded from a route JSON file.
      */
     public static class LoadedRouteData {
-        /** List of places (waypoints) belonging to the loaded route. */
         private List<Place> places;
-        /** Detailed information of the loaded route. */
         private Route route;
 
-        /**
-         * Creates a {@code LoadedRouteData} object.
-         * 
-         * @param places List of {@link Place} of the route.
-         * @param route  The {@link Route} object containing route information.
-         */
         public LoadedRouteData(List<Place> places, Route route) {
             this.places = places;
             this.route = route;
         }
 
-        /** Gets the list of places of the loaded route. */
         public List<Place> getPlaces() {
             return places;
         }
 
-        /** Gets the detailed information of the loaded route. */
         public Route getRoute() {
             return route;
         }
     }
 
-    /**
-     * Creates a {@code StorageService} object.
-     * Configures the {@link Gson} object for "pretty printing" (human-readable)
-     * JSON output.
-     */
     public StorageService() {
-        // Configure Gson for pretty print to make JSON files more readable.
         this.gson = new GsonBuilder().setPrettyPrinting().create();
     }
 
-    /**
-     * Displays a dialog allowing the user to choose location and filename to save
-     * the route.
-     * 
-     * @param ownerWindow The owner {@link Window} of this dialog.
-     *                    The dialog will be shown as modal relative to this window.
-     * @return A {@link File} object representing the file selected by the user for
-     *         saving.
-     *         Returns {@code null} if the user cancels the file selection.
-     */
-    public File showSaveFileDialog(Window ownerWindow) {
-        FileChooser fileChooser = new FileChooser();
-        fileChooser.setTitle("Save Route to JSON File");
-        fileChooser.getExtensionFilters().addAll(
-                new FileChooser.ExtensionFilter("JSON Files (*.json)", "*.json"),
-                new FileChooser.ExtensionFilter("All Files (*.*)", "*.*"));
-        // Set initial directory to application data directory.
-        File initialDirectory = new File(Constants.DATA_PATH);
-        if (initialDirectory.exists() && initialDirectory.isDirectory()) {
-            fileChooser.setInitialDirectory(initialDirectory);
-        } else {
-            // If DATA_PATH doesn't exist, let the OS decide the default directory.
-            log.debug("DATA_PATH directory does not exist, using system default directory for FileChooser");
-        }
-        return fileChooser.showSaveDialog(ownerWindow);
-    }
-
-    /**
-     * Displays a dialog allowing the user to choose a file to load (open) a route.
-     * 
-     * @param ownerWindow The owner {@link Window} of this dialog.
-     * @return A {@link File} object representing the file selected by the user to
-     *         open.
-     *         Returns {@code null} if the user cancels the file selection.
-     */
-    public File showOpenFileDialog(Window ownerWindow) {
-        FileChooser fileChooser = new FileChooser();
-        fileChooser.setTitle("Load Route from JSON File");
-        fileChooser.getExtensionFilters().addAll(
-                new FileChooser.ExtensionFilter("JSON Files (*.json)", "*.json"),
-                new FileChooser.ExtensionFilter("All Files (*.*)", "*.*"));
-        // Set initial directory to application data directory.
-        File initialDirectory = new File(Constants.DATA_PATH);
-        if (initialDirectory.exists() && initialDirectory.isDirectory()) {
-            fileChooser.setInitialDirectory(initialDirectory);
-        } else {
-            log.debug("DATA_PATH directory does not exist, using system default directory for FileChooser");
-        }
-        return fileChooser.showOpenDialog(ownerWindow);
-    }
-
-    /**
-     * Saves route information, including list of places and route details,
-     * to a specified file in JSON format.
-     * 
-     * @param file   The {@link File} where route data will be saved.
-     * @param places List of {@link Place} (waypoints) of the route.
-     * @param route  The {@link Route} object containing detailed route information.
-     * @return {@code true} if saving was successful; {@code false} if an error
-     *         occurred (e.g., {@link IOException}).
-     */
+    @Override
     public boolean saveRoute(File file, List<Place> places, Route route) {
+        if (file == null || places == null) {
+            log.warn("Cannot save route: file or places list is null");
+            return false;
+        }
+        Path targetPath = file.toPath();
+        ensureParentDirectory(targetPath);
+
         LoadedRouteData dataToSave = new LoadedRouteData(places, route);
-        try (Writer writer = new FileWriter(file)) {
+        try (BufferedWriter writer = Files.newBufferedWriter(targetPath, StandardCharsets.UTF_8)) {
             gson.toJson(dataToSave, writer);
             log.info("Route saved to: {}", file.getAbsolutePath());
             return true;
@@ -143,21 +75,13 @@ public class StorageService implements IStorageService {
         }
     }
 
-    /**
-     * Loads route data (including list of places and route information) from a JSON
-     * file.
-     * 
-     * @param file The {@link File} from which data will be loaded.
-     * @return A {@link LoadedRouteData} object containing the loaded data.
-     *         Returns {@code null} if file not found, read error, or JSON syntax
-     *         error.
-     */
+    @Override
     public LoadedRouteData loadRoute(File file) {
         if (file == null || !file.exists() || !file.canRead()) {
             log.warn("Invalid or unreadable file: {}", file != null ? file.getAbsolutePath() : "null");
             return null;
         }
-        try (Reader reader = new FileReader(file)) {
+        try (BufferedReader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
             Type dataType = new TypeToken<LoadedRouteData>() {
             }.getType();
             LoadedRouteData loadedData = gson.fromJson(reader, dataType);
@@ -167,33 +91,27 @@ public class StorageService implements IStorageService {
                 log.warn("Could not parse route data from file: {}", file.getAbsolutePath());
             }
             return loadedData;
-        } catch (FileNotFoundException e) {
-            log.error("File not found: {}", file.getAbsolutePath());
-            return null;
         } catch (IOException e) {
             log.error("IO error loading route from {}", file.getAbsolutePath(), e);
             return null;
-        } catch (com.google.gson.JsonSyntaxException e) {
+        } catch (JsonSyntaxException e) {
             log.error("JSON syntax error in {}", file.getAbsolutePath(), e);
             return null;
         }
     }
 
     /**
-     * Saves a list of places ({@link Place}) to a JSON file at the specified path.
-     * This method is typically used to save favorite or searched places.
-     * 
-     * @param places   List of {@link Place} objects to save.
-     * @param filePath Absolute path to the file where the place list will be saved.
-     * @return {@code true} if saving was successful; {@code false} if an error
-     *         occurred.
+     * Saves a list of places to a UTF-8 JSON file at the specified path.
      */
     public boolean savePlaces(List<Place> places, String filePath) {
-        if (filePath == null || filePath.trim().isEmpty()) {
-            log.warn("File path for saving places must not be empty");
+        if (places == null || filePath == null || filePath.trim().isEmpty()) {
+            log.warn("Places list and file path must not be null or empty");
             return false;
         }
-        try (Writer writer = new FileWriter(filePath)) {
+        Path targetPath = Path.of(filePath);
+        ensureParentDirectory(targetPath);
+
+        try (BufferedWriter writer = Files.newBufferedWriter(targetPath, StandardCharsets.UTF_8)) {
             gson.toJson(places, writer);
             log.info("Place list saved to: {}", filePath);
             return true;
@@ -204,55 +122,40 @@ public class StorageService implements IStorageService {
     }
 
     /**
-     * Loads a list of places ({@link Place}) from a JSON file at the specified
-     * path.
-     * 
-     * @param filePath Absolute path to the file from which the place list will be
-     *                 loaded.
-     * @return A {@link List} of loaded {@link Place} objects.
-     *         Returns a new empty list if file not found, read error, JSON syntax
-     *         error,
-     *         or if the JSON file contains {@code null}.
+     * Loads a list of places from a UTF-8 JSON file at the specified path.
      */
     public List<Place> loadPlaces(String filePath) {
         if (filePath == null || filePath.trim().isEmpty()) {
             log.warn("File path for loading places must not be empty");
             return new ArrayList<>();
         }
-        File file = new File(filePath);
-        if (!file.exists() || !file.canRead()) {
+        Path targetPath = Path.of(filePath);
+        if (!Files.exists(targetPath) || !Files.isReadable(targetPath)) {
             log.warn("Places file does not exist or is unreadable: {}", filePath);
             return new ArrayList<>();
         }
 
-        try (Reader reader = new FileReader(filePath)) {
+        try (BufferedReader reader = Files.newBufferedReader(targetPath, StandardCharsets.UTF_8)) {
             Type placeListType = new TypeToken<ArrayList<Place>>() {
             }.getType();
             List<Place> loadedPlaces = gson.fromJson(reader, placeListType);
             if (loadedPlaces != null) {
                 log.info("Place list loaded from: {}", filePath);
                 return loadedPlaces;
-            } else {
-                log.warn("Could not parse place data from: {}", filePath);
-                return new ArrayList<>();
             }
-        } catch (FileNotFoundException e) {
-            log.error("Places file not found: {}", filePath);
+            log.warn("Could not parse place data from: {}", filePath);
             return new ArrayList<>();
         } catch (IOException e) {
             log.error("IO error loading places from {}", filePath, e);
             return new ArrayList<>();
-        } catch (com.google.gson.JsonSyntaxException e) {
+        } catch (JsonSyntaxException e) {
             log.error("JSON syntax error in places file {}", filePath, e);
             return new ArrayList<>();
         }
     }
 
     /**
-     * Ensures that the application data directory (defined in
-     * {@link Constants#DATA_PATH}) exists.
-     * If this directory does not exist, the method will attempt to create it
-     * (including parent directories if needed).
+     * Ensures that the application data directory exists.
      */
     public void ensureDataDirectoryExists() {
         File dataDir = new File(Constants.DATA_PATH);
@@ -261,6 +164,17 @@ public class StorageService implements IStorageService {
                 log.info("Data directory created: {}", Constants.DATA_PATH);
             } else {
                 log.error("Could not create data directory: {}", Constants.DATA_PATH);
+            }
+        }
+    }
+
+    private void ensureParentDirectory(Path targetPath) {
+        Path parent = targetPath.toAbsolutePath().getParent();
+        if (parent != null && !Files.exists(parent)) {
+            try {
+                Files.createDirectories(parent);
+            } catch (IOException e) {
+                log.warn("Could not create parent directory {}: {}", parent, e.getMessage());
             }
         }
     }

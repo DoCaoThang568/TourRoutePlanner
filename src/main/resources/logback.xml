@@ -23,8 +23,7 @@
     <logger name="tourrouteplanner" level="DEBUG" />
     
     <!-- Reduce noise from third-party libraries -->
-    <logger name="com.teamdev.jxbrowser" level="WARN" />
-    <logger name="org.controlsfx" level="WARN" />
+    <logger name="javafx" level="WARN" />
 
     <!-- Root logger -->
     <root level="INFO">

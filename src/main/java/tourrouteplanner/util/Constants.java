@@ -16,7 +16,7 @@ public final class Constants {
     public static final String APP_NAME = "Tour Route Planner";
 
     /** Application version. */
-    public static final String APP_VERSION = "1.0.0";
+    public static final String APP_VERSION = "1.1.0";
 
     /** GitHub repository URL. */
     public static final String GITHUB_URL = "https://github.com/DoCaoThang568/TourRoutePlanner";
@@ -46,16 +46,13 @@ public final class Constants {
     /** Config property key for Nominatim server URL. */
     public static final String CONFIG_NOMINATIM_URL = "nominatim.server.url";
 
-    /** Config property key for MapTiler API key. */
+    /** Config property key for MapTiler API key (optional; falls back to OSM). */
     public static final String CONFIG_MAPTILER_KEY = "maptiler.api.key";
-
-    /** Config property key for JxBrowser license key. */
-    public static final String CONFIG_JXBROWSER_KEY = "jxbrowser.license.key";
 
     // ==================== Default API URLs ====================
 
     /** Default OSRM public server URL (fallback). */
-    public static final String DEFAULT_OSRM_URL = "http://router.project-osrm.org";
+    public static final String DEFAULT_OSRM_URL = "https://router.project-osrm.org";
 
     /** Default Nominatim public server URL (fallback). */
     public static final String DEFAULT_NOMINATIM_URL = "https://nominatim.openstreetmap.org";
@@ -63,9 +60,9 @@ public final class Constants {
     // ==================== HTTP Configuration ====================
 
     /** User-Agent header for API requests. */
-    public static final String USER_AGENT = "TourRoutePlanner/1.0 (" + GITHUB_URL + ")";
+    public static final String USER_AGENT = "TourRoutePlanner/1.1 (" + GITHUB_URL + ")";
 
-    /** HTTP connection timeout in milliseconds. */
+    /** HTTP connection and request timeout in milliseconds. */
     public static final int HTTP_TIMEOUT_MS = 10000;
 
     // ==================== Map Configuration ====================
@@ -104,9 +101,9 @@ public final class Constants {
     /** Dark mode CSS class name. */
     public static final String DARK_MODE_CLASS = "dark-mode";
 
-    /** Light mode emoji for toggle button. */
-    public static final String LIGHT_MODE_EMOJI = "🌞";
+    /** Light mode emoji fallback for toggle button. */
+    public static final String LIGHT_MODE_EMOJI = "☀️";
 
-    /** Dark mode emoji for toggle button. */
+    /** Dark mode emoji fallback for toggle button. */
     public static final String DARK_MODE_EMOJI = "🌙";
 }

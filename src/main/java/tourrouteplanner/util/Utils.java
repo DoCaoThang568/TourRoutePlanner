@@ -1,21 +1,20 @@
 package tourrouteplanner.util;
 
 import javafx.scene.control.Alert;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.Properties;
 import java.text.Normalizer;
-import java.util.regex.Pattern;
 import java.util.Locale;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.util.Properties;
+import java.util.regex.Pattern;
 
 /**
  * Utility class containing commonly used helper functions.
@@ -23,10 +22,15 @@ import org.slf4j.LoggerFactory;
 public class Utils {
 
     private static final Logger log = LoggerFactory.getLogger(Utils.class);
+    private static final Pattern COMBINING_MARKS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
+
+    private Utils() {
+        // Prevent instantiation
+    }
 
     /**
      * Displays an alert dialog.
-     * 
+     *
      * @param alertType The type of alert.
      * @param title     The title of the alert.
      * @param message   The content of the alert.
@@ -40,18 +44,17 @@ public class Utils {
     }
 
     /**
-     * Loads a configuration property from the config.properties file.
-     * 
+     * Loads a configuration property from config.properties (classpath or target/classes).
+     *
      * @param propertyName The name of the property to load.
-     * @param defaultValue The default value to return if property is not found or
-     *                     an error occurs.
-     * @return The property value, or the default value.
+     * @param defaultValue The default value to return if property is not found.
+     * @return The trimmed property value, or the default value.
      */
     public static String loadConfigProperty(String propertyName, String defaultValue) {
         Properties prop = new Properties();
         String propFileName = Constants.CONFIG_FILE;
 
-        // Attempt 1: Load from classpath (preferred method)
+        // Attempt 1: Load from classpath (preferred)
         try (InputStream inputStream = Utils.class.getClassLoader().getResourceAsStream(propFileName)) {
             if (inputStream != null) {
                 prop.load(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
@@ -64,8 +67,8 @@ public class Utils {
             log.warn("Error loading config from classpath: {}", e.getMessage());
         }
 
-        // Attempt 2: Load from explicit target/classes path (fallback)
-        prop.clear(); // Clear properties from previous attempt
+        // Attempt 2: Load from target/classes fallback
+        prop.clear();
         Path configPath = Paths.get("target", "classes", propFileName).toAbsolutePath();
         if (Files.exists(configPath)) {
             try (InputStream input = Files.newInputStream(configPath)) {
@@ -79,92 +82,111 @@ public class Utils {
             }
         }
 
-        // If property not found in any location, return default value
         return defaultValue;
     }
 
     /**
-     * Loads a configuration property from the config.properties file.
-     * Returns null if property is not found or an error occurs.
-     * 
-     * @param propertyName The name of the property to load.
-     * @return The property value, or null.
+     * Loads a configuration property from config.properties.
+     * Returns null if not found.
      */
     public static String loadConfigProperty(String propertyName) {
         return loadConfigProperty(propertyName, null);
     }
 
     /**
-     * Loads the API key from the configuration file for map services (e.g.,
-     * MapTiler).
-     * 
-     * @return The API key as a String, or null if not found, error occurs, or value
-     *         is placeholder.
+     * Checks whether a configured API key is present and not a placeholder value.
      */
-    public static String loadApiKey() {
-        String apiKey = loadConfigProperty("maptiler.api.key"); // Use key for MapTiler
-        if (apiKey == null || apiKey.trim().isEmpty() || "YOUR_MAPTILER_API_KEY".equals(apiKey)) {
-            showAlert(Alert.AlertType.WARNING, "API Key Warning", "MapTiler API Key is not configured in "
-                    + Constants.CONFIG_FILE + " or is the default placeholder value.");
-            return null;
+    public static boolean isValidApiKey(String apiKey) {
+        if (apiKey == null) {
+            return false;
         }
-        return apiKey.trim();
+        String trimmed = apiKey.trim();
+        return !trimmed.isEmpty()
+                && !"YOUR_API_KEY".equalsIgnoreCase(trimmed)
+                && !"YOUR_MAPTILER_API_KEY".equalsIgnoreCase(trimmed);
     }
 
     /**
-     * Escapes special characters in a string for use in JavaScript.
-     * 
-     * @param value The string to escape.
-     * @return The escaped string.
+     * Strips trailing slashes from a base server URL.
+     */
+    public static String stripTrailingSlashes(String url) {
+        if (url == null) {
+            return "";
+        }
+        String trimmed = url.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
+    /**
+     * Formats duration in minutes to a concise human-readable string (e.g., "1h 25m" or "18 min").
+     */
+    public static String formatDuration(double durationMinutes) {
+        long totalMinutes = Math.max(0, Math.round(durationMinutes));
+        if (totalMinutes < 60) {
+            return totalMinutes + " min";
+        }
+        long hours = totalMinutes / 60;
+        long minutes = totalMinutes % 60;
+        return minutes > 0 ? String.format("%dh %dm", hours, minutes) : hours + "h";
+    }
+
+    /**
+     * Escapes special characters in a string for use in JavaScript string literals.
      */
     public static String escapeJavaScriptString(String value) {
         if (value == null) {
-            return ""; // Return empty string for null to avoid JS errors
+            return "";
         }
-        return value.replace("\\", "\\\\") // Escape backslashes first
+        return value.replace("\\", "\\\\")
                 .replace("'", "\\'")
                 .replace("\"", "\\\"")
                 .replace("\n", "\\n")
                 .replace("\r", "\\r")
                 .replace("\t", "\\t")
                 .replace("\b", "\\b")
-                .replace("\f", "\\f");
+                .replace("\f", "\\f")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
     }
 
     /**
-     * Removes diacritics (accents) from a string.
-     * Example: "Hà Nội" becomes "Ha Noi".
-     * 
-     * @param input The input string.
-     * @return The string with diacritics removed.
+     * Removes diacritics (accents) from a string, including Vietnamese đ/Đ.
+     * Example: "Đà Nẵng" becomes "Da Nang".
      */
     public static String removeAccents(String input) {
         if (input == null) {
             return null;
         }
-        String nfdNormalizedString = Normalizer.normalize(input, Normalizer.Form.NFD);
-        Pattern pattern = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
-        return pattern.matcher(nfdNormalizedString).replaceAll("");
+        String replaced = input.replace('đ', 'd').replace('Đ', 'D');
+        String nfdNormalizedString = Normalizer.normalize(replaced, Normalizer.Form.NFD);
+        return COMBINING_MARKS.matcher(nfdNormalizedString).replaceAll("");
     }
 
     /**
-     * Normalizes a string for search purposes.
-     * Converts to lowercase, removes diacritics, and removes all whitespace.
-     * Example: "Hà Nội" -> "hanoi"
-     * 
-     * @param input The input string.
-     * @return The normalized string for searching.
+     * Normalizes a string for search comparison (lowercase, no accents, alphanumeric only).
+     * Example: "Đà Nẵng" -> "danang"
      */
     public static String normalizeForSearch(String input) {
         if (input == null) {
             return null;
         }
-        // 1. Convert to lowercase
-        String lowercased = input.toLowerCase(Locale.ROOT); // Use Locale.ROOT for consistency
-        // 2. Remove diacritics
+        String lowercased = input.toLowerCase(Locale.ROOT);
         String noAccents = removeAccents(lowercased);
-        // 3. Remove all whitespace (including in the middle)
-        // Keep only letters and numbers, remove other characters and spaces
         return noAccents.replaceAll("[^a-z0-9]", "");
+    }
+
+    /**
+     * Extracts the most informative error message from a potentially wrapped Throwable.
+     */
+    public static String extractErrorMessage(Throwable ex) {
+        if (ex == null) {
+            return "Unknown error";
+        }
+        Throwable root = ex.getCause() != null ? ex.getCause() : ex;
+        String msg = root.getMessage();
+        return (msg != null && !msg.isBlank()) ? msg : root.getClass().getSimpleName();
     }
 }

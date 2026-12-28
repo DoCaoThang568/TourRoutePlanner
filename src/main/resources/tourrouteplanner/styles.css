@@ -1,4 +1,4 @@
-﻿/* ====================================================
+/* ====================================================
    TOUR ROUTE PLANNER - Complete Stylesheet
    ==================================================== */
 
@@ -374,6 +374,17 @@
     -fx-text-fill: #1E40AF;
 }
 
+.place-name {
+    -fx-font-weight: 600;
+    -fx-font-size: 13px;
+    -fx-text-fill: #1E293B;
+}
+
+.place-address {
+    -fx-font-size: 12px;
+    -fx-text-fill: #64748B;
+}
+
 /* Table View */
 .route-table {
     -fx-background-color: #FFFFFF;
@@ -565,6 +576,14 @@
     -fx-text-fill: #DBEAFE;
 }
 
+.dark-mode .place-name {
+    -fx-text-fill: #F1F5F9;
+}
+
+.dark-mode .place-address {
+    -fx-text-fill: #94A3B8;
+}
+
 /* Dark Mode - Table View */
 .dark-mode .route-table {
     -fx-background-color: #0F172A;
@@ -711,12 +730,6 @@
     -fx-border-radius: 0 0 6 6;
 }
 
-.route-info {
-    -fx-background-color: transparent;
-    -fx-font-size: 12px;
-    -fx-text-fill: #475569;
-}
-
 /* Dark mode */
 .dark-mode .directions-pane > .title {
     -fx-background-color: #334155;
@@ -729,8 +742,4 @@
 .dark-mode .directions-pane > .content {
     -fx-background-color: #1E293B;
     -fx-border-color: #475569;
-}
-
-.dark-mode .route-info {
-    -fx-text-fill: #CBD5E1;
 }

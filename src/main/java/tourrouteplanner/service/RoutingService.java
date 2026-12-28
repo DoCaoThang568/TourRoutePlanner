@@ -3,107 +3,94 @@ package tourrouteplanner.service;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tourrouteplanner.model.Place;
 import tourrouteplanner.model.Route;
 import tourrouteplanner.model.Route.Coordinate;
+import tourrouteplanner.util.Constants;
 import tourrouteplanner.util.InstructionFormatter;
+import tourrouteplanner.util.Utils;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.Properties;
 import java.util.stream.Collectors;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 /**
- * Service for routing operations using OSRM API.
- * Handles route calculation between waypoints.
+ * Service for routing operations using the OSRM API.
+ * Supports both fixed-order routing (/route/v1) and TSP order optimization (/trip/v1).
  */
 public class RoutingService implements IRoutingService {
 
     private static final Logger log = LoggerFactory.getLogger(RoutingService.class);
-    private static final String DEFAULT_OSRM_URL = "http://router.project-osrm.org";
-    private static final String USER_AGENT = "TourRoutePlanner/1.0 (https://github.com/DoCaoThang568/TourRoutePlanner)";
 
-    private String osrmServerUrl;
-    private Route lastRoute;
+    private final HttpClient httpClient;
+    private final String osrmServerUrl;
     private final InstructionFormatter instructionFormatter;
+    private volatile Route lastRoute;
 
     /**
-     * Creates a RoutingService and loads configuration.
+     * Creates a RoutingService configured from config.properties (or public OSRM default).
      */
     public RoutingService() {
-        this.instructionFormatter = new InstructionFormatter();
-        loadConfig();
+        this(Utils.loadConfigProperty(Constants.CONFIG_OSRM_URL, Constants.DEFAULT_OSRM_URL));
     }
 
     /**
-     * Loads server URL configuration from config.properties.
+     * Creates a RoutingService pointing at the specified base URL.
      */
-    private void loadConfig() {
-        Properties prop = new Properties();
-        try (InputStream input = getClass().getClassLoader().getResourceAsStream("config.properties")) {
-            if (input == null) {
-                log.warn("config.properties not found, using default OSRM URL: {}", DEFAULT_OSRM_URL);
-                osrmServerUrl = DEFAULT_OSRM_URL;
-                return;
-            }
-            prop.load(input);
-            osrmServerUrl = prop.getProperty("osrm.server.url", DEFAULT_OSRM_URL);
-        } catch (IOException ex) {
-            log.error("Error reading config.properties, using default OSRM URL", ex);
-            osrmServerUrl = DEFAULT_OSRM_URL;
-        }
+    public RoutingService(String osrmServerUrl) {
+        this.osrmServerUrl = Utils.stripTrailingSlashes(osrmServerUrl);
+        this.instructionFormatter = new InstructionFormatter();
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(Constants.HTTP_TIMEOUT_MS))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build();
     }
 
     @Override
     public Route getRoute(List<Place> waypoints) throws IOException {
-        if (waypoints == null || waypoints.size() < 2) {
-            throw new IllegalArgumentException("Routing requires at least 2 waypoints.");
-        }
-        if (osrmServerUrl == null || osrmServerUrl.isEmpty()) {
-            throw new IllegalStateException("OSRM server URL is not configured.");
-        }
+        validateWaypoints(waypoints);
 
-        String coordinatesParam = waypoints.stream()
-                .map(p -> String.format(Locale.US, "%f,%f", p.getLongitude(), p.getLatitude()))
-                .collect(Collectors.joining(";"));
-
-        String apiUrl = String.format("%s/route/v1/driving/%s?overview=full&geometries=geojson&steps=true",
+        String coordinatesParam = encodeCoordinates(waypoints);
+        String apiUrl = String.format(
+                "%s/route/v1/driving/%s?overview=full&geometries=geojson&steps=true",
                 osrmServerUrl, coordinatesParam);
 
-        HttpURLConnection connection = (HttpURLConnection) URI.create(apiUrl).toURL().openConnection();
-        connection.setRequestMethod("GET");
-        connection.setRequestProperty("Accept", "application/json");
-        connection.setRequestProperty("User-Agent", USER_AGENT);
+        String body = executeGet(apiUrl);
+        Route route = parseRouteResponse(body, waypoints);
+        this.lastRoute = route;
+        return route;
+    }
 
-        int responseCode = connection.getResponseCode();
-        if (responseCode == HttpURLConnection.HTTP_OK) {
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder response = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                response.append(line);
-            }
-            reader.close();
+    @Override
+    public Route getOptimalRoute(List<Place> waypoints) throws IOException {
+        validateWaypoints(waypoints);
 
-            Route route = parseRouteResponse(response.toString(), waypoints);
-            this.lastRoute = route;
-            return route;
-        } else {
-            handleErrorResponse(connection, responseCode);
-            return null;
+        // With only 2 stops, fixed-order /route and /trip produce the same path.
+        if (waypoints.size() == 2) {
+            return getRoute(waypoints);
         }
+
+        String coordinatesParam = encodeCoordinates(waypoints);
+        // Keep the first waypoint as start and optimize the visiting order of all remaining stops.
+        String apiUrl = String.format(
+                "%s/trip/v1/driving/%s?source=first&destination=any&roundtrip=false&overview=full&geometries=geojson&steps=true",
+                osrmServerUrl, coordinatesParam);
+
+        String body = executeGet(apiUrl);
+        Route route = parseTripResponse(body, waypoints);
+        this.lastRoute = route;
+        return route;
     }
 
     @Override
@@ -111,44 +98,136 @@ public class RoutingService implements IRoutingService {
         return lastRoute;
     }
 
-    /**
-     * Parses OSRM route response JSON.
-     */
-    private Route parseRouteResponse(String jsonResponse, List<Place> waypoints) {
-        JsonObject responseObject = JsonParser.parseString(jsonResponse).getAsJsonObject();
+    @Override
+    public void setLastRoute(Route route) {
+        this.lastRoute = route;
+    }
 
-        String code = responseObject.has("code") ? responseObject.get("code").getAsString() : "";
-        if (!"Ok".equalsIgnoreCase(code)) {
-            String message = responseObject.has("message") ? responseObject.get("message").getAsString()
-                    : "Unknown error";
-            log.error("OSRM API error: {}", message);
-            return null;
+    private void validateWaypoints(List<Place> waypoints) {
+        if (waypoints == null || waypoints.size() < Constants.MIN_ROUTE_PLACES) {
+            throw new IllegalArgumentException("Routing requires at least 2 waypoints.");
         }
-
-        if (!responseObject.has("routes") || !responseObject.get("routes").isJsonArray()
-                || responseObject.getAsJsonArray("routes").isEmpty()) {
-            log.error("OSRM response contains no routes");
-            return null;
+        if (osrmServerUrl.isEmpty()) {
+            throw new IllegalStateException("OSRM server URL is not configured.");
         }
+    }
 
-        JsonObject routeObject = responseObject.getAsJsonArray("routes").get(0).getAsJsonObject();
+    private String encodeCoordinates(List<Place> waypoints) {
+        return waypoints.stream()
+                .map(p -> String.format(Locale.US, "%f,%f", p.getLongitude(), p.getLatitude()))
+                .collect(Collectors.joining(";"));
+    }
 
-        // Parse distance (meters to km) and duration (seconds to minutes)
-        double distanceInKm = routeObject.get("distance").getAsDouble() / 1000.0;
-        double durationInMinutes = routeObject.get("duration").getAsDouble() / 60.0;
+    private String executeGet(String apiUrl) throws IOException {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(apiUrl))
+                .timeout(Duration.ofMillis(Constants.HTTP_TIMEOUT_MS))
+                .header("Accept", "application/json")
+                .header("User-Agent", Constants.USER_AGENT)
+                .GET()
+                .build();
 
-        // Parse coordinates
-        List<Coordinate> pathCoordinates = parseCoordinates(routeObject);
-
-        // Parse turn-by-turn instructions
-        String instructions = parseInstructions(routeObject);
-
-        return new Route(waypoints, pathCoordinates, distanceInKm * 1000, durationInMinutes * 60, instructions);
+        try {
+            HttpResponse<String> response = httpClient.send(request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                log.error("OSRM API error: HTTP {} - {}", response.statusCode(), response.body());
+                throw new IOException("OSRM API error: HTTP " + response.statusCode());
+            }
+            return response.body();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("OSRM request was interrupted.", e);
+        }
     }
 
     /**
-     * Parses route coordinates from OSRM response.
+     * Parses OSRM /route/v1 response JSON.
      */
+    Route parseRouteResponse(String jsonResponse, List<Place> waypoints) {
+        return parseGeometryContainer(jsonResponse, "routes", waypoints, false);
+    }
+
+    /**
+     * Parses OSRM /trip/v1 response JSON and reorders waypoints according to {@code waypoint_index}.
+     */
+    Route parseTripResponse(String jsonResponse, List<Place> waypoints) {
+        return parseGeometryContainer(jsonResponse, "trips", waypoints, true);
+    }
+
+    private Route parseGeometryContainer(String jsonResponse, String arrayKey,
+            List<Place> inputWaypoints, boolean reorderWaypoints) {
+        JsonObject responseObject = JsonParser.parseString(jsonResponse).getAsJsonObject();
+
+        String code = responseObject.has("code") && !responseObject.get("code").isJsonNull()
+                ? responseObject.get("code").getAsString()
+                : "";
+        if (!"Ok".equalsIgnoreCase(code)) {
+            String message = responseObject.has("message") && !responseObject.get("message").isJsonNull()
+                    ? responseObject.get("message").getAsString()
+                    : "Unknown error";
+            log.error("OSRM API error ({}): {}", code, message);
+            return null;
+        }
+
+        if (!responseObject.has(arrayKey) || !responseObject.get(arrayKey).isJsonArray()
+                || responseObject.getAsJsonArray(arrayKey).isEmpty()) {
+            log.error("OSRM response contains no '{}'", arrayKey);
+            return null;
+        }
+
+        JsonObject routeObject = responseObject.getAsJsonArray(arrayKey).get(0).getAsJsonObject();
+
+        double distanceMeters = routeObject.has("distance") && !routeObject.get("distance").isJsonNull()
+                ? routeObject.get("distance").getAsDouble()
+                : 0.0;
+        double durationSeconds = routeObject.has("duration") && !routeObject.get("duration").isJsonNull()
+                ? routeObject.get("duration").getAsDouble()
+                : 0.0;
+
+        List<Place> orderedWaypoints = reorderWaypoints
+                ? reorderWaypointsFromTrip(responseObject, inputWaypoints)
+                : new ArrayList<>(inputWaypoints);
+
+        List<Coordinate> pathCoordinates = parseCoordinates(routeObject);
+        String instructions = parseInstructions(routeObject);
+
+        return new Route(orderedWaypoints, pathCoordinates, distanceMeters, durationSeconds, instructions);
+    }
+
+    /**
+     * Reorders input waypoints using OSRM's {@code waypoints[i].waypoint_index}.
+     * Falls back to input order if the array is missing or malformed.
+     */
+    private List<Place> reorderWaypointsFromTrip(JsonObject responseObject, List<Place> inputWaypoints) {
+        if (!responseObject.has("waypoints") || !responseObject.get("waypoints").isJsonArray()) {
+            return new ArrayList<>(inputWaypoints);
+        }
+
+        JsonArray wpArray = responseObject.getAsJsonArray("waypoints");
+        if (wpArray.size() != inputWaypoints.size()) {
+            log.warn("OSRM trip waypoints count ({}) does not match input count ({}); keeping input order",
+                    wpArray.size(), inputWaypoints.size());
+            return new ArrayList<>(inputWaypoints);
+        }
+
+        Place[] reordered = new Place[inputWaypoints.size()];
+        for (int i = 0; i < wpArray.size(); i++) {
+            JsonObject wpObj = wpArray.get(i).getAsJsonObject();
+            if (!wpObj.has("waypoint_index") || wpObj.get("waypoint_index").isJsonNull()) {
+                return new ArrayList<>(inputWaypoints);
+            }
+            int tripOrder = wpObj.get("waypoint_index").getAsInt();
+            if (tripOrder < 0 || tripOrder >= reordered.length || reordered[tripOrder] != null) {
+                log.warn("Invalid or duplicate waypoint_index {} in OSRM trip response; keeping input order", tripOrder);
+                return new ArrayList<>(inputWaypoints);
+            }
+            reordered[tripOrder] = inputWaypoints.get(i);
+        }
+
+        return new ArrayList<>(Arrays.asList(reordered));
+    }
+
     private List<Coordinate> parseCoordinates(JsonObject routeObject) {
         List<Coordinate> coordinates = new ArrayList<>();
 
@@ -174,9 +253,6 @@ public class RoutingService implements IRoutingService {
         return coordinates;
     }
 
-    /**
-     * Parses turn-by-turn instructions from OSRM response.
-     */
     private String parseInstructions(JsonObject routeObject) {
         List<String> instructions = new ArrayList<>();
 
@@ -203,16 +279,20 @@ public class RoutingService implements IRoutingService {
                 }
 
                 JsonObject maneuverObj = stepObj.getAsJsonObject("maneuver");
-                String stepName = stepObj.has("name") ? stepObj.get("name").getAsString() : "";
-                String rotaryName = stepObj.has("rotary_name") ? stepObj.get("rotary_name").getAsString() : "";
-                double stepDistance = stepObj.has("distance") ? stepObj.get("distance").getAsDouble() : 0.0;
+                String stepName = stepObj.has("name") && !stepObj.get("name").isJsonNull()
+                        ? stepObj.get("name").getAsString()
+                        : "";
+                String rotaryName = stepObj.has("rotary_name") && !stepObj.get("rotary_name").isJsonNull()
+                        ? stepObj.get("rotary_name").getAsString()
+                        : "";
+                double stepDistance = stepObj.has("distance") && !stepObj.get("distance").isJsonNull()
+                        ? stepObj.get("distance").getAsDouble()
+                        : 0.0;
 
                 String instruction = instructionFormatter.generateInstruction(maneuverObj, stepName, rotaryName);
 
                 if (!instruction.isEmpty()) {
-                    String formattedInstruction = formatInstructionWithDistance(stepGlobalIndex + 1, instruction,
-                            stepDistance);
-                    instructions.add(formattedInstruction);
+                    instructions.add(formatInstructionWithDistance(stepGlobalIndex + 1, instruction, stepDistance));
                     stepGlobalIndex++;
                 }
             }
@@ -221,34 +301,10 @@ public class RoutingService implements IRoutingService {
         return String.join("\n", instructions);
     }
 
-    /**
-     * Formats instruction with step number and distance.
-     */
     private String formatInstructionWithDistance(int stepNumber, String instruction, double distanceInMeters) {
-        String distanceStr;
-        if (distanceInMeters >= 1000) {
-            distanceStr = String.format(Locale.US, "%.1f km", distanceInMeters / 1000);
-        } else {
-            distanceStr = String.format(Locale.US, "%.0f m", distanceInMeters);
-        }
+        String distanceStr = distanceInMeters >= 1000
+                ? String.format(Locale.US, "%.1f km", distanceInMeters / 1000)
+                : String.format(Locale.US, "%.0f m", distanceInMeters);
         return String.format("%d. %s (%s)", stepNumber, instruction, distanceStr);
-    }
-
-    /**
-     * Handles HTTP error response from OSRM API.
-     */
-    private void handleErrorResponse(HttpURLConnection connection, int responseCode) throws IOException {
-        log.error("OSRM API error: HTTP {}", responseCode);
-        try (BufferedReader errorReader = new BufferedReader(new InputStreamReader(connection.getErrorStream()))) {
-            StringBuilder errorResponse = new StringBuilder();
-            String errorLine;
-            while ((errorLine = errorReader.readLine()) != null) {
-                errorResponse.append(errorLine);
-            }
-            log.error("OSRM error details: {}", errorResponse);
-            throw new IOException("OSRM API error: " + responseCode + ". " + errorResponse.toString());
-        } catch (Exception e) {
-            throw new IOException("OSRM API error: " + responseCode + ". Could not read error details.");
-        }
     }
 }

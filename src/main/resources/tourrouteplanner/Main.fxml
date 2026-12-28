@@ -96,10 +96,10 @@
                                  </children>
                               </VBox>
                               <!-- Loading animation container -->
-                              <HBox fx:id="loadingContainer" alignment="CENTER" spacing="8.0" visible="false" managed="false" styleClass="loading-container">
+                              <HBox fx:id="loadingContainer" alignment="CENTER" mouseTransparent="true" spacing="8.0" visible="false" managed="false" styleClass="loading-container">
                                  <children>
-                                    <javafx.scene.control.ProgressIndicator fx:id="loadingSpinner" prefHeight="20.0" prefWidth="20.0" styleClass="loading-spinner" />
-                                    <Label text="Searching..." styleClass="loading-text" />
+                                    <ProgressIndicator fx:id="loadingSpinner" prefHeight="20.0" prefWidth="20.0" styleClass="loading-spinner" />
+                                    <Label fx:id="loadingLabel" text="Searching..." styleClass="loading-text" />
                                  </children>
                                  <StackPane.margin>
                                     <Insets top="50.0" />
@@ -114,7 +114,7 @@
                            <graphic>
                               <ImageView fitHeight="18.0" fitWidth="18.0">
                                  <image>
-                                    <Image url="@/tourrouteplanner/icons/search.png" />
+                                    <Image url="@icons/search.png" />
                                  </image>
                               </ImageView>
                            </graphic>
@@ -204,7 +204,7 @@
                            <graphic>
                               <ImageView fitHeight="16.0" fitWidth="16.0">
                                  <image>
-                                    <Image url="@/tourrouteplanner/icons/delete.png" />
+                                    <Image url="@icons/delete.png" />
                                  </image>
                               </ImageView>
                            </graphic>
@@ -219,7 +219,7 @@
                            <graphic>
                               <ImageView fitHeight="16.0" fitWidth="16.0">
                                  <image>
-                                    <Image url="@/tourrouteplanner/icons/delete.png" />
+                                    <Image url="@icons/delete.png" />
                                  </image>
                               </ImageView>
                            </graphic>
@@ -258,19 +258,19 @@
             <!-- Right Panel: Contains map and new controls -->
             <BorderPane fx:id="mapAndControlsPane" styleClass="glass-panel">
                <center>
-                  <!-- StackPane to contain JxBrowser displaying map -->
+                  <!-- StackPane containing embedded JavaFX WebView map (Leaflet) -->
                   <StackPane fx:id="mapPane" BorderPane.alignment="CENTER" styleClass="map-container" />
                </center>
                <bottom>
                   <VBox alignment="TOP_CENTER" spacing="15.0" BorderPane.alignment="CENTER" styleClass="glass-panel">
                      <padding>
-                        <Insets bottom="15.0" left="15.0" right="15.0" top="15.0" />
+                        <Insets bottom="10.0" left="15.0" right="15.0" top="10.0" />
                      </padding>
                      <children>
                         <!-- Collapsible directions panel -->
-                        <TitledPane fx:id="directionsPane" text="📍 Directions" expanded="false" styleClass="directions-pane" VBox.vgrow="NEVER">
+                        <TitledPane fx:id="directionsPane" text="Directions" expanded="false" visible="false" managed="false" styleClass="directions-pane" VBox.vgrow="NEVER">
                            <content>
-                              <ScrollPane fx:id="dynamicRouteInfoScrollPane" fitToWidth="true" maxHeight="200" styleClass="route-info-container">
+                              <ScrollPane fx:id="dynamicRouteInfoScrollPane" fitToWidth="true" fitToHeight="true" maxHeight="220" styleClass="route-info-container">
                                  <content>
                                     <TextArea fx:id="dynamicRouteInfoTextArea" editable="false" wrapText="true" styleClass="route-info" />
                                  </content>
