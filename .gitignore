@@ -1,38 +1,34 @@
-# Java
-*.class
-*.jar
-*.war
-*.ear
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
 
-# Maven
-/target/
-/logs/
+# next.js
+/.next/
+/out/
+/build/
+next-env.d.ts
+
+# testing
+/coverage
+
+# misc
+.DS_Store
+Thumbs.db
+*.pem
+*.log
+npm-debug.log*
+
+# local env files
+.env
+.env*.local
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
 
 # IDEs
 /.idea/
-*.iml
-*.ipr
-*.iws
 /.vscode/
-
-# OS
-.DS_Store
-Thumbs.db
-
-# NetBeans
-nb-configuration.xml
-
-# Others
-*.log
-*.tmp
-*.swp
-*.json
-
-# Ignore sensitive files
-config.properties
-
-# Ignore large data files
-vietnam-latest.osm.pbf
-
-# Ignore docx files
-*.docx
