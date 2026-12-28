@@ -104,6 +104,8 @@ export default function SearchBar({ biasLat, biasLon, onSelectPlace }: SearchBar
       <div className="relative flex items-center">
         <Search className="pointer-events-none absolute left-3 h-4 w-4 text-fg-muted" />
         <input
+          id="place-search"
+          name="placeSearch"
           type="text"
           value={query}
           onChange={(e) => {

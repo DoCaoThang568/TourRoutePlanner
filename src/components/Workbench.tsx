@@ -90,6 +90,21 @@ export default function Workbench() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Re-draw cached route automatically after reload when persisted day has >= 2 stops
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (typeof window !== "undefined" && window.location.hash.startsWith("#trip=")) {
+        return;
+      }
+      const state = useTripStore.getState();
+      const day = state.trip.days.find((d) => d.id === state.activeDayId) ?? state.trip.days[0];
+      if (day && day.stops.length >= 2 && !state.dayRoutes[day.id] && !state.routingLoading) {
+        void state.calculateDayRoute(day.id);
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, []);
+
   // Auto-advance Fly-Through camera every 2.8 seconds
   useEffect(() => {
     if (flyIndex === null || activeDay.stops.length === 0) return;
@@ -118,7 +133,7 @@ export default function Workbench() {
       <div className="no-print relative flex h-dvh w-full flex-col overflow-hidden bg-bg lg:flex-row">
         {/* Sidebar */}
         <div
-          className={`h-full w-full shrink-0 lg:block lg:w-[420px] ${
+          className={`min-h-0 w-full flex-1 lg:block lg:h-full lg:w-[420px] lg:flex-none ${
             mobileView === "list" ? "block" : "hidden"
           }`}
         >
@@ -144,7 +159,7 @@ export default function Workbench() {
             selectedStopId={selectedStopId}
             flyIndex={flyIndex}
             fitSignal={fitSignal}
-            onSelectStop={(id) => setSelectedStopId(id)}
+            onSelectStop={setSelectedStopId}
             onAddPlace={(p) =>
               addStop({
                 name: p.name,

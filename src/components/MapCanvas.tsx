@@ -49,6 +49,7 @@ export default function MapCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const markerElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
   const styleRef = useRef<boolean>(darkMode);
   const [mapReady, setMapReady] = useState(false);
 
@@ -187,24 +188,24 @@ export default function MapCanvas({
     }
   }, [route, mapReady, darkMode]);
 
-  // Render numbered DOM markers synced with stop list
+  // Render numbered DOM markers synced with stop list (do not recreate on selection changes so popups stay open)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
+    markerElsRef.current.clear();
 
     stops.forEach((stop, index) => {
       const color = ROUTE_COLORS[Math.min(index, Math.max(0, stops.length - 1)) % ROUTE_COLORS.length]!;
-      const isSelected = stop.id === selectedStopId;
 
       const el = document.createElement("button");
       el.type = "button";
       el.className = "trp-marker relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-2 border-white text-xs font-bold text-white shadow-md transition-transform focus:outline-none focus:ring-2 focus:ring-offset-2";
       el.style.backgroundColor = color;
-      el.style.transform = isSelected ? "scale(1.25)" : "scale(1)";
-      el.style.zIndex = isSelected ? "20" : "10";
+      el.style.transform = "scale(1)";
+      el.style.zIndex = "10";
       el.textContent = String(index + 1);
       el.setAttribute("aria-label", `Điểm ${index + 1}: ${stop.name}`);
 
@@ -216,14 +217,14 @@ export default function MapCanvas({
       }
 
       const popupEl = document.createElement("div");
-      popupEl.className = "max-w-[220px] text-xs leading-snug text-slate-900";
+      popupEl.className = "max-w-[220px] text-xs leading-snug text-fg";
       const titleEl = document.createElement("div");
       titleEl.className = "font-semibold";
       titleEl.textContent = `${index + 1}. ${stop.name}`;
       popupEl.appendChild(titleEl);
       if (stop.address) {
         const addrEl = document.createElement("div");
-        addrEl.className = "mt-0.5 text-slate-600";
+        addrEl.className = "mt-0.5 text-fg-muted";
         addrEl.textContent = stop.address;
         popupEl.appendChild(addrEl);
       }
@@ -236,12 +237,23 @@ export default function MapCanvas({
 
       el.addEventListener("click", (e) => {
         e.stopPropagation();
+        marker.togglePopup();
         onSelectStop(stop.id);
       });
 
+      markerElsRef.current.set(stop.id, el);
       markersRef.current.push(marker);
     });
-  }, [stops, selectedStopId, onSelectStop]);
+  }, [stops, onSelectStop]);
+
+  // Update active marker emphasis in-place so open popups are preserved
+  useEffect(() => {
+    for (const [id, el] of markerElsRef.current.entries()) {
+      const isSelected = id === selectedStopId;
+      el.style.transform = isSelected ? "scale(1.25)" : "scale(1)";
+      el.style.zIndex = isSelected ? "20" : "10";
+    }
+  }, [selectedStopId, stops]);
 
   // Fit bounds when route changes or explicit fitSignal fires
   useEffect(() => {

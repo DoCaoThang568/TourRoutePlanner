@@ -214,6 +214,7 @@ export default function ShareExportModal({
                         <button
                           type="button"
                           onClick={() => void copyText(`m-${chunk.chunkIndex}`, chunk.url)}
+                          aria-label={`Sao chép liên kết Google Maps ${chunk.label}`}
                           className="inline-flex cursor-pointer items-center justify-center rounded-lg border border-border bg-surface px-2 py-1.5 text-[11px] font-medium text-fg hover:bg-surface-muted"
                         >
                           {copiedKey === `m-${chunk.chunkIndex}` ? (
@@ -302,6 +303,7 @@ export default function ShareExportModal({
                       <button
                         type="button"
                         onClick={() => void copyText(`d-${chunk.chunkIndex}`, chunk.url)}
+                        aria-label={`Sao chép liên kết Google Maps ${chunk.label}`}
                         className="cursor-pointer rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-surface-muted"
                       >
                         {copiedKey === `d-${chunk.chunkIndex}` ? "Đã chép" : "Copy"}

@@ -133,6 +133,8 @@ export default function Sidebar({
               <Compass className="h-4.5 w-4.5" />
             </span>
             <input
+              id="trip-title"
+              name="tripTitle"
               type="text"
               value={trip.title}
               onChange={(e) => setTitle(e.target.value)}
@@ -267,6 +269,8 @@ export default function Sidebar({
         <label className="flex shrink-0 items-center gap-1 text-[11px] text-fg-muted">
           <Clock className="h-3 w-3" />
           <input
+            id="day-start-time"
+            name="dayStartTime"
             type="time"
             value={activeDay.startTime}
             onChange={(e) => setDayStartTime(activeDay.id, e.target.value)}

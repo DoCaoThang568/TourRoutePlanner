@@ -21,7 +21,7 @@ export default function DirectionsDrawer({
   if (!open || !route) return null;
 
   return (
-    <aside className="no-print absolute right-4 bottom-4 left-4 z-30 flex max-h-[55vh] flex-col rounded-2xl border border-border bg-surface shadow-xl lg:left-auto lg:w-[360px]">
+    <aside className="no-print absolute right-4 bottom-4 left-4 z-30 flex max-h-[55vh] flex-col rounded-2xl border border-border bg-surface shadow-xl lg:top-16 lg:right-4 lg:bottom-auto lg:left-auto lg:max-h-[calc(100dvh-14.5rem)] lg:w-[360px]">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
           <Navigation className="h-4 w-4 text-accent" />
