@@ -162,58 +162,79 @@ type RoutingOutcome<T> =
   | { ok: true; data: T }
   | { ok: false; kind: "no_path" | "unavailable"; message?: string };
 
+// FOSSGIS Valhalla enforces sources.length * targets.length <= 100 (error_code 150).
+const VALHALLA_MAX_MATRIX_PAIRS = 100;
+
 export async function fetchValhallaMatrix(
   coords: LatLng[],
   mode: TransportMode,
 ): Promise<RoutingOutcome<MatrixResult>> {
+  const n = coords.length;
+  const rowChunkSize = Math.max(1, Math.floor(VALHALLA_MAX_MATRIX_PAIRS / n));
   let lastWarning: string | undefined;
 
   for (let attempt = 0; attempt < VALHALLA_RADIUS_LADDER.length; attempt++) {
     const radius = VALHALLA_RADIUS_LADDER[attempt]!;
-    const locs = coords.map((c) => ({ lat: c.lat, lon: c.lng, radius }));
+    const allTargets = coords.map((c) => ({ lat: c.lat, lon: c.lng, radius }));
 
-    const res = await fetchJsonWithTimeout<ValhallaMatrixResponse>(
-      `${VALHALLA_URL}/sources_to_targets`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sources: locs,
-          targets: locs,
-          costing: mode,
-          units: "kilometers",
-        }),
-      },
-      12_000,
-    );
+    const durations: (number | null)[][] = [];
+    const distances: (number | null)[][] = [];
+    let failed: { kind: "no_path" | "unavailable"; message?: string } | null = null;
+    let shouldRetryRadius = false;
 
-    if (!res.ok) {
-      if (isValhallaSnapError(res.bodyText)) {
-        if (attempt < VALHALLA_RADIUS_LADDER.length - 1) {
-          lastWarning = `Một số điểm ghim cách xa đường đi; đã tự động nới bán kính bắt đường lên ${VALHALLA_RADIUS_LADDER[attempt + 1]} m.`;
-          continue;
+    for (let start = 0; start < n; start += rowChunkSize) {
+      const end = Math.min(start + rowChunkSize, n);
+      const sources = allTargets.slice(start, end);
+
+      const res = await fetchJsonWithTimeout<ValhallaMatrixResponse>(
+        `${VALHALLA_URL}/sources_to_targets`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sources,
+            targets: allTargets,
+            costing: mode,
+            units: "kilometers",
+          }),
+        },
+        15_000,
+      );
+
+      if (!res.ok) {
+        if (isValhallaSnapError(res.bodyText)) {
+          if (attempt < VALHALLA_RADIUS_LADDER.length - 1) {
+            lastWarning = `Một số điểm ghim cách xa đường đi; đã tự động nới bán kính bắt đường lên ${VALHALLA_RADIUS_LADDER[attempt + 1]} m.`;
+            shouldRetryRadius = true;
+            break;
+          }
+          failed = {
+            kind: "no_path",
+            message:
+              "Không tìm thấy đường nối giữa các điểm đã chọn (có thể điểm ghim nằm trong sân bay, khu cấm hoặc bị tách biệt đường bộ).",
+          };
+          break;
         }
-        return {
-          ok: false,
-          kind: "no_path",
-          message:
-            "Không tìm thấy đường nối giữa các điểm đã chọn (có thể điểm ghim nằm trong sân bay, khu cấm hoặc bị tách biệt đường bộ).",
-        };
+        failed = { kind: "unavailable" };
+        break;
       }
-      return { ok: false, kind: "unavailable" };
+
+      const rows = res.data.sources_to_targets;
+      if (!rows || rows.length !== sources.length) {
+        failed = { kind: "unavailable" };
+        break;
+      }
+
+      for (const row of rows) {
+        durations.push(row.map((cell) => (typeof cell.time === "number" ? cell.time : null)));
+        distances.push(
+          row.map((cell) => (typeof cell.distance === "number" ? cell.distance * 1000 : null)),
+        );
+      }
     }
 
-    const rows = res.data.sources_to_targets;
-    if (!rows || rows.length !== coords.length) {
-      return { ok: false, kind: "unavailable" };
-    }
-
-    const durations: (number | null)[][] = rows.map((row) =>
-      row.map((cell) => (typeof cell.time === "number" ? cell.time : null)),
-    );
-    const distances: (number | null)[][] = rows.map((row) =>
-      row.map((cell) => (typeof cell.distance === "number" ? cell.distance * 1000 : null)),
-    );
+    if (shouldRetryRadius) continue;
+    if (failed) return { ok: false, kind: failed.kind, message: failed.message };
 
     if (hasIsolatedNode(durations) && attempt < VALHALLA_RADIUS_LADDER.length - 1) {
       lastWarning = `Một số điểm ghim cách xa đường đi; đã tự động nới bán kính bắt đường lên ${VALHALLA_RADIUS_LADDER[attempt + 1]} m.`;
@@ -235,6 +256,9 @@ export async function fetchValhallaMatrix(
   return { ok: false, kind: "no_path" };
 }
 
+// FOSSGIS Valhalla enforces locations.length <= 10 per /route call (error_code 150).
+const VALHALLA_MAX_ROUTE_LOCATIONS = 10;
+
 export async function fetchValhallaRoute(
   coords: LatLng[],
   mode: TransportMode,
@@ -245,43 +269,89 @@ export async function fetchValhallaRoute(
 
   for (let attempt = 0; attempt < VALHALLA_RADIUS_LADDER.length; attempt++) {
     const radius = VALHALLA_RADIUS_LADDER[attempt]!;
-    const res = await fetchJsonWithTimeout<ValhallaRouteResponse>(
-      `${VALHALLA_URL}/route`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          locations: effectiveCoords.map((c) => ({ lat: c.lat, lon: c.lng, radius })),
-          costing: mode,
-          directions_options: { language: "vi-VN", units: "kilometers" },
-        }),
-      },
-      12_000,
-    );
+    const allLegs: RouteLeg[] = [];
+    let totalDistanceMeters = 0;
+    let totalDurationSeconds = 0;
+    let shouldRetryRadius = false;
+    let failed: { kind: "no_path" | "unavailable"; message?: string } | null = null;
 
-    if (!res.ok) {
-      if (isValhallaSnapError(res.bodyText)) {
-        if (attempt < VALHALLA_RADIUS_LADDER.length - 1) {
-          lastWarning = `Một số điểm ghim cách xa đường đi; đã nới bán kính bắt đường lên ${VALHALLA_RADIUS_LADDER[attempt + 1]} m.`;
-          continue;
+    let start = 0;
+    while (start < effectiveCoords.length - 1) {
+      const end = Math.min(start + VALHALLA_MAX_ROUTE_LOCATIONS - 1, effectiveCoords.length - 1);
+      const chunkCoords = effectiveCoords.slice(start, end + 1);
+
+      const res = await fetchJsonWithTimeout<ValhallaRouteResponse>(
+        `${VALHALLA_URL}/route`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            locations: chunkCoords.map((c) => ({ lat: c.lat, lon: c.lng, radius })),
+            costing: mode,
+            directions_options: { language: "vi-VN", units: "kilometers" },
+          }),
+        },
+        15_000,
+      );
+
+      if (!res.ok) {
+        if (isValhallaSnapError(res.bodyText)) {
+          if (attempt < VALHALLA_RADIUS_LADDER.length - 1) {
+            lastWarning = `Một số điểm ghim cách xa đường đi; đã nới bán kính bắt đường lên ${VALHALLA_RADIUS_LADDER[attempt + 1]} m.`;
+            shouldRetryRadius = true;
+            break;
+          }
+          failed = {
+            kind: "no_path",
+            message:
+              "Không tìm thấy tuyến đường hợp lệ nối các điểm đã chọn (có thể điểm ghim nằm trong sân bay, khu cấm hoặc khu vực không có đường bộ).",
+          };
+          break;
         }
-        return {
-          ok: false,
-          kind: "no_path",
-          message:
-            "Không tìm thấy tuyến đường hợp lệ nối các điểm đã chọn (có thể điểm ghim nằm trong sân bay, khu cấm hoặc khu vực không có đường bộ).",
-        };
+        failed = { kind: "unavailable" };
+        break;
       }
-      return { ok: false, kind: "unavailable" };
+
+      const parsedChunk = parseValhallaRouteResponse(res.data, false);
+      if (!parsedChunk) {
+        failed = { kind: "unavailable" };
+        break;
+      }
+
+      for (const leg of parsedChunk.legs) {
+        const globalFrom = start + leg.fromIndex;
+        const globalTo =
+          roundTrip && globalFrom + 1 === effectiveCoords.length - 1
+            ? 0
+            : globalFrom + 1;
+        allLegs.push({
+          ...leg,
+          fromIndex: globalFrom,
+          toIndex: globalTo,
+        });
+      }
+      totalDistanceMeters += parsedChunk.totalDistanceMeters;
+      totalDurationSeconds += parsedChunk.totalDurationSeconds;
+
+      if (end === effectiveCoords.length - 1) break;
+      start = end;
     }
 
-    const parsed = parseValhallaRouteResponse(
-      res.data,
-      roundTrip,
-      attempt > 0 ? lastWarning : undefined,
-    );
-    if (parsed) return { ok: true, data: parsed };
-    return { ok: false, kind: "unavailable" };
+    if (shouldRetryRadius) continue;
+    if (failed) return { ok: false, kind: failed.kind, message: failed.message };
+
+    return {
+      ok: true,
+      data: {
+        engine: "valhalla",
+        isFallback: false,
+        warning: attempt > 0 ? lastWarning : undefined,
+        totalDistanceMeters,
+        totalDurationSeconds,
+        legs: allLegs,
+        isRoundTrip: roundTrip,
+      },
+    };
   }
 
   return { ok: false, kind: "no_path" };

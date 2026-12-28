@@ -89,6 +89,7 @@ interface TripStoreState {
   setActiveDay: (dayId: string) => void;
   addDay: () => void;
   removeDay: (dayId: string) => void;
+  resetTrip: () => void;
   setDayStartTime: (dayId: string, startTime: string) => void;
 
   addStop: (stop: Omit<Stop, "id"> & { id?: string }, dayId?: string) => boolean;
@@ -130,6 +131,9 @@ export const useTripStore = create<TripStoreState>()(
         })),
 
       setTransportMode: (transportMode) => {
+        const state = get();
+        const activeDay = state.trip.days.find((d) => d.id === state.activeDayId);
+        const hadRoute = Boolean(activeDay && state.dayRoutes[activeDay.id]);
         set((s) => ({
           trip: { ...s.trip, transportMode, updatedAt: new Date().toISOString() },
           dayRoutes: {},
@@ -137,15 +141,25 @@ export const useTripStore = create<TripStoreState>()(
           routingError: null,
           routingNotice: null,
         }));
+        if (hadRoute && activeDay && activeDay.stops.length >= 2) {
+          void get().calculateDayRoute(activeDay.id);
+        }
       },
 
-      setTspMode: (tspMode) =>
+      setTspMode: (tspMode) => {
+        const state = get();
+        const activeDay = state.trip.days.find((d) => d.id === state.activeDayId);
+        const hadRoute = Boolean(activeDay && state.dayRoutes[activeDay.id]);
         set((s) => ({
           trip: { ...s.trip, tspMode, updatedAt: new Date().toISOString() },
           dayRoutes: {},
           lastTspSummary: {},
           routingError: null,
-        })),
+        }));
+        if (hadRoute && activeDay && activeDay.stops.length >= 2) {
+          void get().calculateDayRoute(activeDay.id);
+        }
+      },
 
       toggleDarkMode: () => set((s) => ({ darkMode: !s.darkMode })),
       setDarkMode: (darkMode) => set({ darkMode }),
@@ -196,6 +210,21 @@ export const useTripStore = create<TripStoreState>()(
             flyIndex: null,
           };
         }),
+
+      resetTrip: () => {
+        const fresh = createInitialTrip();
+        set({
+          trip: fresh,
+          activeDayId: fresh.days[0]!.id,
+          dayRoutes: {},
+          lastTspSummary: {},
+          selectedStopId: null,
+          flyIndex: null,
+          routingError: null,
+          routingNotice: null,
+          directionsOpen: false,
+        });
+      },
 
       setDayStartTime: (dayId, startTime) =>
         set((s) => ({

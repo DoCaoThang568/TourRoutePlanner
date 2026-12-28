@@ -225,8 +225,12 @@ export default function StopCard({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="font-medium text-fg">Phân loại</label>
+              <label htmlFor={`cat-${stop.id}`} className="font-medium text-fg">
+                Phân loại
+              </label>
               <select
+                id={`cat-${stop.id}`}
+                name={`category-${stop.id}`}
                 value={stop.category}
                 onChange={(e) => onUpdate({ category: e.target.value as PlaceCategory })}
                 className="mt-1 w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-fg focus:border-accent focus:outline-none"
@@ -239,8 +243,12 @@ export default function StopCard({
               </select>
             </div>
             <div>
-              <label className="font-medium text-fg">Chi phí ước tính (₫)</label>
+              <label htmlFor={`cost-${stop.id}`} className="font-medium text-fg">
+                Chi phí ước tính (₫)
+              </label>
               <input
+                id={`cost-${stop.id}`}
+                name={`cost-${stop.id}`}
                 type="number"
                 min={0}
                 step={5000}
@@ -254,8 +262,12 @@ export default function StopCard({
           </div>
 
           <div>
-            <label className="font-medium text-fg">Ghi chú</label>
+            <label htmlFor={`note-${stop.id}`} className="font-medium text-fg">
+              Ghi chú
+            </label>
             <textarea
+              id={`note-${stop.id}`}
+              name={`note-${stop.id}`}
               rows={2}
               value={stop.note}
               onChange={(e) => onUpdate({ note: e.target.value })}
@@ -266,8 +278,12 @@ export default function StopCard({
 
           {allDays.length > 1 && (
             <div>
-              <label className="font-medium text-fg">Chuyển sang ngày khác</label>
+              <label htmlFor={`move-${stop.id}`} className="font-medium text-fg">
+                Chuyển sang ngày khác
+              </label>
               <select
+                id={`move-${stop.id}`}
+                name={`move-${stop.id}`}
                 value={activeDayId}
                 onChange={(e) => onMoveToDay(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-border bg-surface px-2 py-1.5 text-xs text-fg focus:border-accent focus:outline-none"

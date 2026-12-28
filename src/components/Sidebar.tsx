@@ -81,6 +81,7 @@ export default function Sidebar({
     setActiveDay,
     addDay,
     removeDay,
+    resetTrip,
     setDayStartTime,
     addStop,
     updateStop,
@@ -142,14 +143,35 @@ export default function Sidebar({
               className="min-w-0 flex-1 truncate rounded-md bg-transparent px-1 py-0.5 text-sm font-bold text-fg hover:bg-surface-muted focus:bg-bg focus:ring-2 focus:ring-accent/30 focus:outline-none"
             />
           </div>
-          <button
-            type="button"
-            onClick={toggleDarkMode}
-            aria-label={darkMode ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối"}
-            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg text-fg hover:bg-surface-muted"
-          >
-            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {trip.days.some((d) => d.stops.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Xóa toàn bộ địa điểm hiện tại và tạo chuyến đi mới?",
+                    )
+                  ) {
+                    resetTrip();
+                  }
+                }}
+                title="Tạo chuyến đi mới (xóa hết điểm)"
+                aria-label="Tạo chuyến đi mới"
+                className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg text-fg-muted hover:border-red-300 hover:bg-red-50 hover:text-danger dark:hover:bg-red-950/50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              aria-label={darkMode ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối"}
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-bg text-fg hover:bg-surface-muted"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
 
         {/* Quick actions row */}
@@ -245,7 +267,14 @@ export default function Sidebar({
                 {trip.days.length > 1 && isActive && (
                   <button
                     type="button"
-                    onClick={() => removeDay(day.id)}
+                    onClick={() => {
+                      if (
+                        day.stops.length === 0 ||
+                        window.confirm(`Xóa ${day.label} (${day.stops.length} điểm dừng)?`)
+                      ) {
+                        removeDay(day.id);
+                      }
+                    }}
                     aria-label={`Xóa ${day.label}`}
                     className="ml-0.5 cursor-pointer rounded p-0.5 text-fg-muted hover:text-danger"
                   >

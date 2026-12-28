@@ -278,8 +278,11 @@ export default function MapCanvas({
     }
 
     if (hasPoints) {
+      const isNarrow = window.innerWidth < 640;
       map.fitBounds(bounds, {
-        padding: { top: 64, right: 64, bottom: 90, left: 64 },
+        padding: isNarrow
+          ? { top: 60, right: 36, bottom: 72, left: 36 }
+          : { top: 64, right: 64, bottom: 90, left: 64 },
         maxZoom: 15.5,
         duration: 700,
       });

@@ -1,3 +1,4 @@
+import { haversineKm, normalizeVi } from "@/lib/geo";
 import { fetchJsonWithTimeout, jsonError, jsonWithCache } from "@/lib/server/http";
 import { acquireNominatimSlot } from "@/lib/server/rate-limit";
 import type { PlaceSearchResult } from "@/types/trip";
@@ -9,6 +10,9 @@ const PHOTON_URL = (
 const NOMINATIM_URL = (
   process.env.NOMINATIM_URL?.trim() || "https://nominatim.openstreetmap.org"
 ).replace(/\/+$/, "");
+
+// Bounding box covering mainland Vietnam + Phu Quoc / Con Dao
+const VIETNAM_BBOX = "102.1,8.1,109.6,23.5";
 
 interface PhotonFeature {
   geometry?: { coordinates?: [number, number] };
@@ -42,7 +46,12 @@ interface NominatimItem {
   address?: Record<string, string>;
 }
 
-function mapPhotonFeature(f: PhotonFeature): PlaceSearchResult | null {
+function cleanPart(raw: string | undefined): string {
+  if (!raw) return "";
+  return raw.replace(/\s*,+\s*/g, ", ").replace(/^,\s*|\s*,\s*$/g, "").replace(/\s+/g, " ").trim();
+}
+
+function mapPhotonFeature(f: PhotonFeature): { item: PlaceSearchResult; isVn: boolean } | null {
   const coords = f.geometry?.coordinates;
   const props = f.properties;
   if (!coords || coords.length < 2 || !props) return null;
@@ -52,33 +61,71 @@ function mapPhotonFeature(f: PhotonFeature): PlaceSearchResult | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
 
   const name =
-    props.name?.trim() ||
-    [props.housenumber, props.street].filter(Boolean).join(" ").trim() ||
-    props.city ||
-    props.state;
+    cleanPart(props.name) ||
+    [cleanPart(props.housenumber), cleanPart(props.street)].filter(Boolean).join(" ").trim() ||
+    cleanPart(props.city) ||
+    cleanPart(props.state);
   if (!name) return null;
 
-  const addressParts = [
-    [props.housenumber, props.street].filter(Boolean).join(" ").trim(),
-    props.district,
-    props.city || props.county,
-    props.state,
-    props.country,
-  ].filter((part): part is string => Boolean(part && part.trim() && part.trim() !== name));
+  const rawParts = [
+    [cleanPart(props.housenumber), cleanPart(props.street)].filter(Boolean).join(" ").trim(),
+    cleanPart(props.district),
+    cleanPart(props.city || props.county),
+    cleanPart(props.state),
+    cleanPart(props.country),
+  ].filter((part): part is string => Boolean(part && part !== name));
+
+  const deduped: string[] = [];
+  for (const part of rawParts) {
+    const lower = part.toLowerCase();
+    if (!deduped.some((existing) => existing.toLowerCase() === lower)) {
+      deduped.push(part);
+    }
+  }
 
   const placeId =
     props.osm_type && props.osm_id
       ? `${props.osm_type}${props.osm_id}`
       : `photon_${lat.toFixed(5)}_${lng.toFixed(5)}`;
 
+  const isVn = props.countrycode?.toUpperCase() === "VN";
+
   return {
-    placeId,
-    name,
-    address: [...new Set(addressParts)].join(", "),
-    lat,
-    lng,
-    source: "photon",
+    isVn,
+    item: {
+      placeId,
+      name,
+      address: deduped.join(", "),
+      lat,
+      lng,
+      source: "photon",
+    },
   };
+}
+
+async function fetchPhotonWithRetry(url: string) {
+  let res = await fetchJsonWithTimeout<PhotonResponse>(url, {}, 5_500);
+  // Only retry quickly on upstream 5xx/429 (not on connect timeout so UX stays snappy)
+  if (!res.ok && (res.status === 429 || (res.status >= 500 && res.status !== 504))) {
+    await new Promise((r) => setTimeout(r, 250));
+    res = await fetchJsonWithTimeout<PhotonResponse>(url, {}, 5_500);
+  }
+  return res;
+}
+
+function dedupeNearbyPlaces(items: PlaceSearchResult[]): PlaceSearchResult[] {
+  const out: PlaceSearchResult[] = [];
+  for (const item of items) {
+    const normName = normalizeVi(item.name);
+    const isDup = out.some(
+      (existing) =>
+        normalizeVi(existing.name) === normName &&
+        haversineKm({ lat: existing.lat, lng: existing.lng }, { lat: item.lat, lng: item.lng }) <
+          0.25,
+    );
+    if (!isDup) out.push(item);
+  }
+  return out;
 }
 
 export async function GET(request: Request) {
@@ -107,24 +154,28 @@ export async function GET(request: Request) {
 
   const photonParams = new URLSearchParams({
     q,
-    limit: "8",
-    // Default bias toward Vietnam when user hasn't picked a city
-    lat: String(hasBias ? lat : 16.0544),
-    lon: String(hasBias ? lon : 108.2022),
+    limit: "12",
+    bbox: VIETNAM_BBOX,
+    lat: String(hasBias ? lat : 10.7769),
+    lon: String(hasBias ? lon : 106.7009),
   });
 
-  const photonRes = await fetchJsonWithTimeout<PhotonResponse>(
+  const photonRes = await fetchPhotonWithRetry(
     `${PHOTON_URL}/api/?${photonParams.toString()}`,
-    {},
-    8_000,
   );
 
   if (photonRes.ok && Array.isArray(photonRes.data.features)) {
     const mapped = photonRes.data.features
       .map(mapPhotonFeature)
-      .filter((item): item is PlaceSearchResult => item !== null);
-    if (mapped.length > 0 || !allowNominatimFallback) {
-      return jsonWithCache({ results: mapped, source: "photon" }, true);
+      .filter((x): x is { item: PlaceSearchResult; isVn: boolean } => x !== null);
+
+    // Strictly prioritize Vietnam matches (prevents "Hồ Gươm" matching Ottawa, Canada)
+    // and collapse near-duplicate OSM entries within 250m (e.g. duplicate gates/entrances).
+    const vnOnly = mapped.filter((m) => m.isVn).map((m) => m.item);
+    const results = dedupeNearbyPlaces(vnOnly.length > 0 ? vnOnly : mapped.map((m) => m.item)).slice(0, 8);
+
+    if (results.length > 0 || !allowNominatimFallback) {
+      return jsonWithCache({ results, source: "photon" }, true);
     }
   }
 
